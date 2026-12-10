@@ -7,88 +7,256 @@
 
 # TRINETRA
 
-TRINETRA is a software-only research demonstrator for cyber-resilient multi-UAV mission simulation. Its deterministic abstract simulator remains the default. The existing Mission Control route contains an optional read-only PX4 MAVLink receiver, authenticated telemetry REST/WebSocket, CesiumJS visualization, and a read-only Gazebo pose mirror. Prior 2026-11-08 smoke checks observed three disarmed X500 systems and Gazebo models, but the latest runtime check found no running WSL distribution and `/api/health` reports PX4/Gazebo `not_integrated`; those earlier observations are historical, not current live availability. A separate synthetic sensor-fusion, fault dataset, and model-analysis pipeline is research-only and is not connected to PX4 or vehicle response. The native Gazebo world/video is not streamed, no verified flight is claimed, and no real aircraft operation is in scope. See `TRINETRA_IMPLEMENTATION_PROGRESS.md` for current evidence and blockers.
+**A software-only multi-UAV platform for GPS spoofing detection and adaptive mission reconfiguration.**
 
-## Windows development
+> Simulation only: PX4 SITL and Gazebo. No flight hardware, no radio transmission, no control of any real aircraft. Nothing here is real flight evidence.
 
-Use two PowerShell terminals and use one hostname consistently in the browser and API configuration. The frontend defaults its API host to the hostname used to open the page.
+## Project
 
-Backend, from `D:\TRINETRA\backend`:
+| | |
+|---|---|
+| Institution | B.M.S. College of Engineering, Department of Computer Science and Engineering |
+| Type | Mini project |
+| Team | Tanmay Atmakur (1WA24CS312), Zaid Kamal (1WA24CS338), Tanish A P (1WA24CS310), Vanashree Nadiger (1WA24CS321) |
+| Guide | Dr. Priyanka Chandrashekhar Hiremath, Assistant Professor, Department of CSE, BMSCE |
+| Cluster head | Dr. Shubha V Rao, Cluster B |
+| Primary SDG | SDG 9: Industry, Innovation and Infrastructure |
+
+## What it does
+
+- **Plan** a mission with primary aircraft, decoys (about 20 m beside their primary) and standby aircraft. Saved plan versions never change, and an Operator can fly only a version a General has approved.
+- **Fly** it as a 5 to 6 aircraft PX4 fleet in Gazebo and supervise it on a 3D map.
+- **Detect** GPS spoofing with a gradient-boosting model that watches GPS against velocity and IMU data.
+- **Grade** each threat: Clear, Watch, Suspected, Confirmed, plus Critical.
+- **Alert** with a sound and a flashing warning triangle.
+- **Act**, when the operator chooses to: Pause, Resume on track, Return to launch, Land here, Restart at mission start, Reassign (hand over to a standby), Switch primary, or Keep monitoring.
+
+No response command runs automatically. Commands are written to an audit log, and refused threat responses, Resume on track, Reassign, Land here and disarm requests are recorded with the reason.
+
+## Features
+
+- **Eight Jammu and Kashmir missions** (Uri, Poonch ×2, Kupwara, Gurez ×2, Rajouri, Tangdhar), each with 4 attack experiments: 32 in total. The places are real; no military installation is used, and the Gazebo ground is flat.
+- **Attack Lab:** pick a mission from a dropdown, press **Implement** to run a simulated attack on it, and **Re-arm** to run it again. The seeded attacks start 42 to 57 s on the aircraft's own clock.
+- **Visible attacks:** a hollow red **Reported GPS** marker, joined by a line to the true position, with an "attack in progress" notice.
+- **Alert sound** with an on/off switch and a **Test sound** button.
+- **Map:** CesiumJS 3D map with a **Follow** control for any aircraft.
+- **Two roles:** `GENERAL` (administers accounts and approves plans) and `OPERATOR`.
+- **Data tools:** reset with verified backup, and a health check (`trinetra_doctor.py`).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    B["Browser<br/>React · TypeScript · Vite · CesiumJS"]
+    A["FastAPI backend"]
+    D[("SQLite<br/>backend/trinetra.db")]
+    W["WSL2 Ubuntu<br/>PX4 SITL (one per aircraft)<br/>+ Gazebo X500"]
+    B <-- "REST / WebSocket" --> A
+    A --- D
+    A -- "fixed wsl.exe commands" --> W
+    W -- "MAVLink and pose data over UDP" --> A
+```
+
+| Backend (`backend/app/`) | What it covers |
+|---|---|
+| `auth_routes.py`, `security.py`, `authorization.py` | Accounts, sessions, CSRF and role checks |
+| `mission_planning/`, `mission_plan_routes.py` | Routes, validation, launch sites, mission catalogue |
+| `execution_routes.py`, `mission_execution/`, `restart_routes.py`, `fleet_routes.py` | Running missions and the simulated fleet |
+| `telemetry/` | PX4 and Gazebo data, WSL adapters |
+| `research/`, `research_routes.py` | Threat model, attack injection, live assessment |
+| `attack_lab_routes.py` | Attack experiments |
+| `operator_control.py`, `response_routes.py` | Operator commands and threat responses |
+| `persistence/database.py` | Tables and queries |
+
+The frontend (`frontend/src/`) has these pages: Overview, Mission Control, Quick Mission, Scenario Lab, Attack Lab, Fleet, Analytics, History and Research. Page code is in `components/`, the API client in `services/api.ts`, and the Overview visuals in `visuals/`.
+
+## Requirements
+
+| Need | Used and tested |
+|---|---|
+| Windows with WSL2, distribution named `Ubuntu` | Windows 11, Ubuntu 24.04 |
+| Python on Windows | 3.9 (3.9.0) |
+| Node.js | 24.12.0 (the test runner needs 22.12 or newer) |
+| In WSL | PX4 SITL built (commit `14a7aec`), Gazebo Sim 8.15.0, Python 3.12.3 with `pymavlink` 2.4.50 |
+| Laptop | 15.4 GB RAM, 4 cores / 8 threads, WSL limited to 4 GB |
+
+**Capacity:** up to 6 aircraft ran reliably on the test laptop. Close other browsers before a 5 or 6 aircraft run.
+
+**Two fixed paths.** To run the simulator as the code stands:
+
+1. Clone the repository to `D:\TRINETRA` (WSL reads it as `/mnt/d/TRINETRA`).
+2. The PX4 checkout path is written into the code. Change it to yours in `backend/app/telemetry/fleet_manager.py` (`PX4_ROOT`), `backend/tools/wsl_fleet_manager.py` (`DEFAULT_PX4_ROOT`), `backend/tools/wsl_mission_executor.py` and `backend/tools/trinetra_doctor.py`.
+
+To install PX4 and Gazebo, follow [docs/PX4_SETUP.md](docs/PX4_SETUP.md). The website, planning and tests work without the simulator.
+
+## Setup (first time)
+
+All commands are PowerShell. Run each block **from the folder named above it**.
+
+**1. Python environment and packages**, from `D:\TRINETRA`:
+
+```powershell
+py -3.9 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
+
+**2. Frontend packages**, from `D:\TRINETRA\frontend`:
+
+```powershell
+npm.cmd ci
+```
+
+**3. First account**, from `D:\TRINETRA\backend`. It creates the database, asks for a password with hidden input (12 to 128 characters), and works only while there are no users:
+
+```powershell
+..\.venv\Scripts\python.exe -m app.provision_general --username trinetra-general --full-name "TRINETRA General"
+```
+
+Operators register from the sign-in page, and a General approves them.
+
+**4. Train the threat model**, from `D:\TRINETRA\backend`. The model file is not stored in Git, so a fresh clone has no detector until you do this. It took about 6 minutes on the test laptop:
+
+```powershell
+..\.venv\Scripts\python.exe -m app.research.threat_models
+```
+
+A model trained this way uses synthetic data only. It is not identical to the model behind earlier live runs, which also used recorded simulator flights. Training rewrites `research_artifacts/metrics.json` and `model_card.md`, so Git will show them as changed.
+
+**5. Simulator connection** (needed only to fly). Get the two addresses:
+
+```powershell
+(Get-NetIPAddress -InterfaceAlias "vEthernet (WSL*)" -AddressFamily IPv4).IPAddress   # Windows side
+wsl.exe -d Ubuntu hostname -I                                                          # WSL side
+```
+
+Create a file named `.env` in `D:\TRINETRA`, using your two addresses. Both change when WSL restarts.
+
+```ini
+TRINETRA_PX4_UDP_ENABLED=true
+TRINETRA_PX4_UDP_BIND_HOST=<Windows side address>
+TRINETRA_PX4_UDP_ALLOWED_SOURCE_IP=<WSL side address>
+TRINETRA_GAZEBO_POSE_UDP_ENABLED=true
+TRINETRA_GAZEBO_POSE_UDP_BIND_HOST=<Windows side address>
+TRINETRA_GAZEBO_POSE_UDP_ALLOWED_SOURCE_IP=<WSL side address>
+```
+
+[.env.example](.env.example) lists the other settings. Do not copy its `TRINETRA_SESSION_COOKIE_SECURE=true` line for local `http` use. Keep `.env` out of Git.
+
+## Run
+
+**Backend**, from `D:\TRINETRA\backend`:
 
 ```powershell
 ..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Frontend, from `D:\TRINETRA\frontend`:
+**Frontend**, in a second terminal, from `D:\TRINETRA\frontend`:
 
 ```powershell
 npm.cmd run dev
 ```
 
-Open `http://127.0.0.1:5173` or `http://localhost:5173`; the frontend selects the corresponding API hostname. In development, if `VITE_API_URL` is explicitly set to the other loopback alias, the frontend normalizes it to the browser's hostname so the strict session cookie remains same-site. `GET http://127.0.0.1:8000/api/health` is a basic API readiness response, not a full service-health proof. The frontend uses a session cookie; use an existing authorized account. The configured local SQLite file already contains two account rows, so first-General bootstrap will refuse and no account credentials are documented here.
+Open **http://127.0.0.1:5173** and sign in.
 
-The active database is `backend\trinetra.db`. Keep it and the sensitive backup files intact. The default database location can be overridden with `TRINETRA_DB_PATH`. Use interactive secure provisioning only for an empty database; never put passwords in source, a command argument, or frontend config.
-
-PostgreSQL is optional and configured with a server-side `DATABASE_URL`; schema changes must be applied with Alembic before backend startup. Follow `docs/DATABASE_MIGRATIONS.md`. Do not point test or migration commands at the populated local SQLite database or an unknown cloud database.
-
-## Verification
-
-From `D:\TRINETRA\backend`, run `..\.venv\Scripts\python.exe -m pytest -q tests`. From `D:\TRINETRA\frontend`, run `npm.cmd test` and `npm.cmd run build`. Baseline results and limitations are recorded in `TRINETRA_TEST_STRATEGY.md`.
-
-## PX4/Gazebo
-
-For a read-only live telemetry run, configure the backend environment before starting it (recheck the current WSL and Windows gateway addresses after WSL restarts):
+**Load the J&K missions** (once), in a third terminal from `D:\TRINETRA\backend`, with the backend running. The seed script reads the account from environment variables, so this block asks for the `trinetra-general` password with hidden input and clears it afterwards:
 
 ```powershell
-$env:TRINETRA_PX4_UDP_ENABLED = 'true'
-$env:TRINETRA_PX4_UDP_BIND_HOST = '172.23.80.1'
-$env:TRINETRA_PX4_UDP_BIND_PORT = '14600'
-$env:TRINETRA_PX4_UDP_ALLOWED_SOURCE_IP = '172.23.85.230'
-$env:TRINETRA_PX4_UDP_ALLOWED_SOURCE_PORT = '14601'
+$secure = Read-Host "Password for trinetra-general" -AsSecureString
+$env:TRINETRA_SEED_USER = "trinetra-general"
+$env:TRINETRA_SEED_PASSWORD = [System.Net.NetworkCredential]::new("", $secure).Password
+..\.venv\Scripts\python.exe tools\seed_jk_missions.py
+Remove-Item Env:TRINETRA_SEED_PASSWORD, Env:TRINETRA_SEED_USER
 ```
 
-In WSL Ubuntu, start the one-way relay while the backend is running:
-
-```bash
-python3 /mnt/d/TRINETRA/backend/tools/px4_wsl_udp_bridge.py --windows-host 172.23.80.1
-```
-
-For the in-page Gazebo pose mirror, set a separate receiver and start its read-only WSL subscriber in another terminal:
+**Check the setup** at any time, from `D:\TRINETRA`:
 
 ```powershell
-$env:TRINETRA_GAZEBO_POSE_UDP_ENABLED = 'true'
-$env:TRINETRA_GAZEBO_POSE_UDP_BIND_HOST = '172.23.80.1'
-$env:TRINETRA_GAZEBO_POSE_UDP_BIND_PORT = '14610'
-$env:TRINETRA_GAZEBO_POSE_UDP_ALLOWED_SOURCE_IP = '172.23.85.230'
-$env:TRINETRA_GAZEBO_POSE_UDP_ALLOWED_SOURCE_PORT = '14611'
+.\.venv\Scripts\python.exe backend\tools\trinetra_doctor.py
 ```
 
-```bash
-python3 /mnt/d/TRINETRA/backend/tools/gazebo_wsl_pose_bridge.py --windows-host 172.23.80.1 --forward-port 14610 --source-port 14611 --rate 10
+**Stop:** press `Ctrl+C` in the two terminals. `wsl --shutdown` stops WSL and everything in it, including the simulator.
+
+## Demo walkthrough
+
+1. Sign in as the General.
+2. **Scenario Lab:** under **Open saved draft** choose *Kupwara LoC sector perimeter patrol*, then **Deploy to Mission Control**. If the page offers to verify the fleet or to deploy as a plan only, either lets you continue.
+3. **Mission Control:** click anywhere on the page, then **Test sound**.
+4. Press **Restart at mission start** and confirm. This restarts the simulator at the mission's location.
+5. Press **Start in simulation** and confirm.
+6. **Attack Lab:** pick the Kupwara mission in the dropdown, find *sudden position jump of px4-2*, and switch **Implement** on. You can also do this before step 5.
+7. **Back in Mission Control**, at 47 s on the aircraft's clock (about 52 s after Start), for 25 s:
+   - the **Reported GPS** marker appears 150 m from px4-2,
+   - the notice names the aircraft, the attack and the time left,
+   - the warning triangle flashes, the alert tone plays and the threat level reaches Confirmed.
+8. In **Attack Lab**, press **Re-arm** to run it again.
+9. Under **Keep control**, press **Reassign…** to hand a route to a ready standby, or **Switch primary…**. If it is not possible, the reason is shown.
+
+Jumps are the quickest attacks to detect. The gradual drift on a decoy is the least reliable: in one run it was noticed only when the attack ended.
+
+## Tests
+
+| What | From | Command | Result on a fresh clone |
+|---|---|---|---|
+| Backend tests | `backend` | `..\.venv\Scripts\python.exe -m pytest -q tests` | 762 passed, 1 skipped |
+| Frontend tests | `frontend` | `npm.cmd test` | 434 passed (39 files) |
+| Type check | `frontend` | `npx.cmd tsc --noEmit -p .` | no errors |
+| Production build | `frontend` | `npm.cmd run build` | succeeds (warns about one large chunk) |
+
+The backend suite takes 5 to 9 minutes. Run it in Git Bash if Windows PowerShell cuts off the long output.
+
+## Measured results
+
+Measured on the test laptop, in simulation.
+
+| Measure | Result |
+|---|---|
+| Cross-track error, clean Kupwara patrol, 4 aircraft at 60 m/s | maximum 3.0 m, mean 0.7 to 1.0 m |
+| Start of 5 aircraft (three cold starts) | 37 to 38 s |
+| Copying a Gazebo snapshot (5 aircraft, 3000 trail points each) | 240 ms with trails, 0.17 ms after leaving them out |
+| Fleet run status through WSL, calls batched | 1422 ms to 63 ms |
+| Follow camera, distance of the aircraft from the centre | within 0.4 px |
+
+## Known limitations
+
+- The detector was trained on flights of about 3 to 17 m/s. The demo missions fly at up to 60 m/s, and one clean 5-minute patrol at 60 m/s raised four Watch alerts.
+- Drift attacks take much longer to detect than jumps, offsets or signal loss.
+- Hand-over, Return to launch, Land here and Restart have not all been verified in live flights.
+- Attacks change only the monitor's software copy of the GPS data. PX4 itself is never spoofed.
+- Gazebo terrain is flat: the places and altitudes are real, the mountains are not simulated.
+- The test laptop is limited to 6 aircraft.
+- Take-off to 100 m takes about 40 to 42 s, which is why attacks start at 42 to 57 s.
+
+## Project structure
+
+```text
+TRINETRA/
+├── backend/     FastAPI app, WSL tools, tests, database migrations, model reports
+├── frontend/    React and TypeScript web app, public assets
+├── docs/        Setup guides, design notes, run logs, audits
+├── brand/       Logo package
+├── .env.example Settings template
+└── TRINETRA_*.md  Architecture, API, data, test and risk documents
 ```
-
-PX4's existing loopback GCS route remains unchanged. For three SITL instances, start the first with the existing documented `make px4_sitl gz_x500`; in separate WSL terminals from `/home/apt8055/uav-sim/PX4-Autopilot`, attach instances 1 and 2 to the running Gazebo world:
-
-```bash
-PX4_GZ_STANDALONE=1 PX4_SYS_AUTOSTART=4001 PX4_GZ_MODEL_POSE="5,0,0,0,0,0" PX4_SIM_MODEL=gz_x500 ./build/px4_sitl_default/bin/px4 -i 1
-PX4_GZ_STANDALONE=1 PX4_SYS_AUTOSTART=4001 PX4_GZ_MODEL_POSE="-5,0,0,0,0,0" PX4_SIM_MODEL=gz_x500 ./build/px4_sitl_default/bin/px4 -i 2
-```
-
-Historical 2026-11-08 checks reached three distinct systems through authenticated REST/WebSocket, all disarmed with valid GPS positions, and a separate Gazebo bridge smoke reported three models. Movement in flight was not verified. These checks do not describe the current runtime: WSL is not running, current backend health reports PX4/Gazebo not integrated, and no live source was restarted for this task. The in-page Gazebo pose mirror and Cesium map share the existing Mission Control route in source; a combined current authenticated browser view remains unverified. The mirror is a pose visualization, not a native Gazebo world/video stream. Threat detection and adaptive reassignment remain abstract-simulator capabilities, not PX4-validated functions. See [PX4 setup](docs/PX4_SETUP.md) and the progress checkpoint for evidence.
-
-## Research dataset generation
-
-The backend can export a versioned, seed-split dataset and train/evaluate a scikit-learn classifier from its deterministic abstract simulator. The existing runtime dataset v2 covers nine software fault profiles and has a six-feature reported-GPS/velocity contract; its validated JSON model is optional and heuristic detection remains the default. A separate synthetic-only research pipeline implements quaternion attitude and a 3D ENU EKF, generates multi-sensor faults, compares four models, and reports EDA and held-out analysis; it does not feed runtime threat detection or PX4. See `docs/RESEARCH_METHODS.md` and the audit reports for artifact IDs, metrics, and limitations. These outputs and resource constraints are not PX4/field evidence. Simulated reassignment is not physical suitability.
 
 ## Documentation
 
-- `TRINETRA_COMPLETE_ARCHITECTURE.md`: inspected implementation and target boundaries.
-- `TRINETRA_IMPLEMENTATION_ROADMAP.md`: phased scope/status.
-- `TRINETRA_API_CONTRACT.md`: current route inventory.
-- `TRINETRA_SIMULATION_SPECIFICATION.md`: current abstract simulator and target SITL contract.
-- `TRINETRA_DATA_DICTIONARY.md`: current tables/state and proposed sensor envelope.
-- `TRINETRA_TEST_STRATEGY.md`: commands, results, and gaps.
-- `TRINETRA_RISK_REGISTER.md`: current risks and mitigations.
-- `TRINETRA_IMPLEMENTATION_PROGRESS.md`: continuation checkpoint updated at each milestone.
-- `docs/DATABASE_MIGRATIONS.md`: SQLite default, PostgreSQL environment configuration, Alembic commands, and validation limits.
-- `docs/DEPLOYMENT.md`: Netlify and FastAPI container preparation, same-site cookie requirements, host environment, and unverified deployment gates.
+| Document | Contents |
+|---|---|
+| [docs/HOW_TO_START_A_RUN.md](docs/HOW_TO_START_A_RUN.md) | Running a mission, and what to do when something is red |
+| [docs/JK_SCENARIOS.md](docs/JK_SCENARIOS.md) | Missions, attacks, timing, reset and seed |
+| [docs/THREAT_RESPONSES.md](docs/THREAT_RESPONSES.md) | Operator responses |
+| [docs/FLEET_CAPACITY.md](docs/FLEET_CAPACITY.md) | Capacity and performance measurements |
+| [docs/PX4_SETUP.md](docs/PX4_SETUP.md) | PX4 and Gazebo installation |
+| [docs/DETECTOR_LOOPHOLES.md](docs/DETECTOR_LOOPHOLES.md) | Where the detector falls short |
+| [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md) | Accounts and sessions |
+| [docs/DATABASE_MIGRATIONS.md](docs/DATABASE_MIGRATIONS.md) | SQLite and optional PostgreSQL |
+| [TRINETRA_API_CONTRACT.md](TRINETRA_API_CONTRACT.md) | API routes |
+| [TRINETRA_IMPLEMENTATION_PROGRESS.md](TRINETRA_IMPLEMENTATION_PROGRESS.md) | Development history and current state |
+
+## Data safety
+
+`backend/trinetra.db` holds accounts, missions and the audit log. Git ignores it; keep your own backups. `backend/tools/reset_data.py --dry-run` shows what a reset would remove.
+
+## Usage
+
+Academic project for B.M.S. College of Engineering. The repository has no licence file. Third-party asset credits are in [docs/ASSET_CREDITS.md](docs/ASSET_CREDITS.md) and [docs/MEDIA_CREDITS.md](docs/MEDIA_CREDITS.md).
