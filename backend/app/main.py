@@ -105,6 +105,10 @@ ACTIVE_ML_MODEL = _load_configured_ml_model()
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
+    from . import operator_state
+    restored = await asyncio.to_thread(operator_state.restore)         # role changes, acknowledgements, attack story and flown routes of the flight that was running
+    if any(restored.values()):
+        logging.getLogger("trinetra").info("operator state restored after the restart: %s", restored)
     await start_px4_telemetry_receiver()
     await start_gazebo_pose_receiver()
     startup_task = asyncio.create_task(_initialize_default_sitl())
@@ -119,6 +123,21 @@ async def app_lifespan(_app: FastAPI):
         await stop_gazebo_pose_receiver()
         await stop_px4_telemetry_receiver()
 
+
+def _limit_numeric_threads() -> None:
+    """One thread for the numeric libraries unless TRINETRA_NUMERIC_THREADS says otherwise (see config.py)."""
+    from .config import NUMERIC_THREADS
+    if NUMERIC_THREADS <= 0:
+        return
+    try:
+        from threadpoolctl import threadpool_limits
+        global _NUMERIC_LIMIT
+        _NUMERIC_LIMIT = threadpool_limits(limits=NUMERIC_THREADS)      # kept alive for the life of the process
+    except ImportError:
+        logging.getLogger("trinetra").warning("threadpoolctl is not installed: the numeric libraries keep their default threads")
+
+
+_limit_numeric_threads()
 
 app = FastAPI(
     title="TRINETRA Simulation API",

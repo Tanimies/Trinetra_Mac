@@ -92,3 +92,48 @@ Extrapolating the measured trend (load1 about +2–3 per aircraft, RTF 1.0 at 6 
 * With Mission Control open in a browser the host collapsed (free Windows memory 119-346 MiB, API answers 3-76 s) before the fixes. Causes found: deep copies of large Gazebo snapshots (44.6 % of backend CPU), per-byte MAVLink parsing, and a WSL call per preflight. Fixes: snapshots without trails (240.5 ms to 0.17 ms, 1.1 MB to 1.4 KB), receiver thread with a bounded queue, cached fleet status (4 s), per-aircraft summary endpoint, polling paused for hidden tabs.
 * Three cold starts of the same 5-aircraft deployment: all connected at 37.7, 37.2 and 38.2 s with fresh telemetry.
 * Not done: a clean "after" table of host CPU/memory with the browser open (the machine had about 3.6 GB free at idle), a 3-aircraft comparison, and lazy standby start (not justified by the numbers: the 2 standby aircraft cost about 45 % of a core in total).
+
+
+## 8. Run 20: memory cap, Mission Control lag, measured (2026-11-19)
+
+All numbers are from this laptop (i7-1185G7, 4 cores / 8 threads, 15.4 GB), PX4 SITL + Gazebo in WSL2, a real Chrome window on Mission Control, nothing else of mine running (no screenshots or Playwright during the measurement). Raw files are in `D:\TRINETRA_scratch` (`lag_*_browser.json`, `probe\lag_*.json`).
+
+### 8.1 WSL memory cap (`.wslconfig`)
+
+* Rule used by `trinetra_doctor.py`: 30 % of the machine's RAM, at least 3 GB and at most 8 GB (4 GB here), `processors` = threads minus 2 (up to 6), `swap=2GB`, `autoMemoryReclaim=gradual`.
+* Tested with the cap in force (WSL saw 3918 MiB, 6 CPUs): **5 aircraft, light model, flying: peak 875 MiB in use (22 % of the cap), lowest available 3042 MiB, no swap, no OOM kill. 6 aircraft, FULL Gazebo model (`TRINETRA_GAZEBO_LIGHT=0`), flying: peak 898 MiB in use (23 %), lowest available 3019 MiB, 3 MiB swap, no OOM kill, 6 PX4 processes alive.** Nothing died and memory never approached 90 %, so the file was **left unchanged** (no `.wslconfig.bak` made).
+* Linux file cache fills most of the rest (about 3.1 GB buff/cache, 72 MiB "free"); it is reclaimable and cannot cause an OOM kill, but it is why the WSL VM looks large to Windows (1.2-2.7 GB seen). A smaller cap would bound that; it was not tried because the 4 GB cap passed.
+
+### 8.2 Mission Control lag: what was found and fixed
+
+Largest costs found from the samples (py-spy of the backend with the page open, per-endpoint timing without a browser):
+
+1. **Every poll of a run started its own `wsl.exe`** (0.3-0.5 s each; `executions/fleet` 1422 ms, `executions/latest` 335 ms, `executions/events` 344 ms per call with 3 runs). Fixed: one batched `status-batch` call answers for all recently asked instances and is shared for 1.5 s; a slightly old answer (up to 5 s) is returned at once while a background thread refreshes it. Per call afterwards: 63 ms, 38 ms, 26 ms (p50).
+2. **The threat model ran on 8 OpenMP threads** for 30 rows (mean 101 ms per call, competing with Gazebo for cores). Fixed: `TRINETRA_NUMERIC_THREADS` (default 1): mean 19 ms (p95 29 ms).
+3. **Pollers that ignored a hidden tab** (`ThreatMonitor` live and response options, the run poll, the fleet-runs poll) and polled too often (`research/live` every 1 s, response options every 2 s for every live aircraft). Fixed: hidden tabs ask for nothing and refresh when shown; live every 2 s, run poll every 3 s, fleet runs every 4 s, response options every 5 s (every 20 s for an aircraft at the Low tier).
+4. Not changed: PX4 MAVLink parsing (about a quarter of backend CPU in the profile), the 3D map (it already renders on demand: `requestRenderMode`).
+
+### 8.3 Results (5 aircraft = 3 flying + 2 on the ground; Windows numbers include everything on the machine)
+
+| Run | Code | Your other apps | Windows free memory (min / mean) | All endpoints p50 / p95 / worst | Requests per second (visible) | Backend CPU (of one core) | Gazebo real-time factor |
+|---|---|---|---|---|---|---|---|
+| Run 19 collapse (earlier) | before | not recorded | 119-346 MiB | API 3-76 s | not recorded | not recorded | not recorded |
+| `five_dev` | before the fixes | 114 % of a core | 230 / 764 MiB | 438 / 2648 / 5947 ms | 4.96 | 86 % mean, 145 % peak | 0.95 |
+| `five_fixed` | batched status only | 82 % | 216 / 790 MiB | 108 / 877 / 3088 ms | 4.28 | 101 % mean | 0.98 |
+| `five_final` | all fixes | **209 %, 6.4 GB** | 151 / 439 MiB | 516 / 4750 / 30682 ms | 4.31 | 56 % mean | **0.36** |
+| `five_final2` | all fixes | 11 % | **2687 / 3139 MiB** | **71 / 669 / 8937 ms** | 3.36 | 48 % mean | 1.0 |
+| `three` (3 aircraft flying) | all fixes + fleet-runs fix | 10 % | 2199 / 2549 MiB | 104 / 564 / 1230 ms | 3.13 | 43 % mean | 0.95 |
+
+* **First load to a fully shown page** (threat panel, aircraft rail, map, status rows answered): 5.4 s (`five_final2`); 24 s when the machine was starved (`five_final`). With 3 aircraft the parts were all in place by 11.4 s (my "fully shown" test wanted 5 rail cards, so it did not fire for 3).
+* **Page responsiveness** (`five_final2`): 59.5 frames per second, worst event-loop delay 2.4 s (during the first load), 20 ms in the last minute.
+* **Hidden tab** (60 s): 0.42 requests/s with 5 aircraft (21 `executions/fleet` calls and 2 `health` calls: the fleet-runs poller, fixed afterwards) and **0.03 requests/s with 3 aircraft after that fix** (1 call), against about 3.1-3.4 requests/s visible. The live stream (WebSocket) is closed while hidden and reopened when shown. **The hidden state was simulated** (`document.hidden = true` plus a `visibilitychange` event): Chrome started for automation never reported a hidden tab, even minimised, so the page's real-visibility path was exercised, not Chrome's.
+* **Plainly:** with your other browsers and apps quiet the laptop stays usable (free memory above 2 GB, real-time factor 1.0, p95 under 0.7 s). With another 6 GB of browsers busy (`five_final`) it is still starved (151 MiB free, real-time factor 0.36, p95 4.7 s): the machine has 4 cores, the simulation alone uses about 2.2-2.7 of them, and the fixes cut the backend's share but cannot create CPU. Close other browsers before a 5-aircraft run.
+* Runs compared are not identical conditions (the load from your own apps changed between runs and is shown above); the vite dev server was used for all of them (the built frontend was not compared).
+* The 3-aircraft run used a 150 s visible / 40 s hidden / 30 s visible schedule; the others 180 / 60 / 60 s.
+
+### 8.4 Capacity note in the start dialog
+
+The restart/start dialog now shows, before anything starts: aircraft to start, the measured safe maximum (`TRINETRA_SIM_MAX_AIRCRAFT`, 6), Windows free memory of total, the estimated need, the guard's reasons and advice. It only advises; the start stays possible. Tested (4 tests); the real dialog was not opened in a browser during this run.
+
+## Run 23 note
+The J&K missions use 5 and 6 aircraft (two or three primaries, a decoy beside each of two, one or two standbys). The standby aircraft are simulated processes like the others, so a 6-aircraft mission needs the capacity of 6 (`TRINETRA_SIM_MAX_AIRCRAFT`). At 60 m/s on this laptop a 5-aircraft flight plus a browser sometimes showed stale telemetry on one aircraft and one restart came up "4 of 5 ready"; see `docs/JK_SCENARIOS.md`.

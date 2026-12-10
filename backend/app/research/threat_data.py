@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from ..mission_planning import generators as route_gen
-from .attacks import ATTACK_SPECS, ATTACK_TYPES, AttackConfig, AttackTruth, GpsStream, assert_no_ground_truth, inject
+from .attacks import ATTACK_SPECS, TRAINING_TYPES as ATTACK_TYPES, AttackConfig, AttackTruth, GpsStream, assert_no_ground_truth, inject
 
 HZ = 2.0
 DT = 1.0 / HZ

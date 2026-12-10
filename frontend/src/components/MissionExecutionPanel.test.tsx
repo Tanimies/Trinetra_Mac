@@ -41,9 +41,9 @@ const finished = (state: 'completed' | 'aborted' | 'failed' | 'link_lost', reaso
 })
 const button = (name: RegExp | string) => screen.getByRole('button', { name }) as HTMLButtonElement
 const reasons = () => Object.fromEntries(Array.from(document.querySelectorAll('[aria-label="Why controls are unavailable"] li')).map(item => [item.querySelector('b')!.textContent, item.textContent!.slice(item.querySelector('b')!.textContent!.length)]))
-const restartSpy = vi.fn()
+const changedSpy = vi.fn()
 const panel = (props: Partial<Parameters<typeof MissionExecutionPanel>[0]> = {}) =>
-  render(<MissionExecutionPanel deployment={deployment} rows={[]} activePollMs={25} idlePollMs={25} onRestart={restartSpy} {...props}/>)
+  render(<MissionExecutionPanel deployment={deployment} rows={[]} activePollMs={25} idlePollMs={25} onChanged={changedSpy} {...props}/>)
 
 beforeEach(() => {
   apiMock.attackLabLive.mockResolvedValue({ armed: 0, run_active: false, experiments_in_run: 0, note: '' })
@@ -73,18 +73,63 @@ describe('MissionExecutionPanel', () => {
     expect(note.textContent).not.toMatch(/drift|offset|jump|px4-/i)
   })
 
-  it('lists every started aircraft with its own run and its own controls (a standby stays on the ground)', async () => {
-    const running = execution({ state: 'executing', stage: 'executing', controls: { pause: { allowed: true, reason: null }, resume: { allowed: false, reason: 'Resume is possible while paused; the run is executing.' }, abort: { allowed: true, reason: null }, land: { allowed: true, reason: null } } })
-    apiMock.fleetExecutions.mockResolvedValue({ deployment_id: 'deployment-1', simulation_only: true, on_the_ground: [{ aircraft_id: 'px4-3', role: 'standby' }],
-      executions: [{ ...running, aircraft_id: 'px4-1', role: 'primary' }, { ...running, id: 'f'.repeat(32), aircraft_id: 'px4-2', role: 'decoy', state: 'paused' }] })
-    apiMock.pauseExecution.mockResolvedValue(running)
-    panel()
-    const table = await screen.findByRole('region', { name: 'Aircraft runs' }, { timeout: 5000 })
-    expect(within(table).getAllByRole('listitem')).toHaveLength(3)
-    expect(table.textContent).toContain('Not started: stays on the ground until it is needed.')
-    fireEvent.click(within(table).getByRole('button', { name: 'PAUSE px4-1' }))
-    await waitFor(() => expect(apiMock.pauseExecution).toHaveBeenCalledWith(running.id))
-    expect((within(table).getByRole('button', { name: 'RESUME px4-1' }) as HTMLButtonElement).disabled).toBe(true)
+  describe('follows the selected aircraft', () => {
+    const plannedRow = (id: string, role: 'primary' | 'decoy' | 'standby'): AircraftRow => ({ id, systemId: Number(id.slice(-1)), gazeboModel: null, pose: null, stale: false, plan: { uav_id: id, role } as AircraftRow['plan'], vehicle: null })
+    const rows = [plannedRow('px4-1', 'primary'), plannedRow('px4-2', 'decoy'), plannedRow('px4-3', 'standby')]
+    const primaryRun = { ...execution(), aircraft_id: 'px4-1', role: 'primary' }
+    const decoyRun = { ...execution({ id: 'f'.repeat(32), state: 'paused', stage: 'executing', percent: 60, route_reached: 4, route_current: 5, px4_mode: 'Hold', started_by_name: 'Second Operator',
+      controls: { pause: { allowed: false, reason: 'Pause is possible while executing; the run is paused.' }, resume: { allowed: true, reason: null }, abort: { allowed: true, reason: null } } }), aircraft_id: 'px4-2', role: 'decoy' }
+
+    it('shows the run of the selected aircraft (its state, progress, PX4 mode and who started it) and says which aircraft it is', async () => {
+      apiMock.latestExecution.mockResolvedValue(primaryRun)
+      panel({ rows, selectedAircraftId: 'px4-2', runs: [primaryRun, decoyRun] })
+      expect(await screen.findByText(/MISSION STATUS · px4-2/)).toBeTruthy()
+      expect((await screen.findByRole('status', { name: 'Execution state' })).textContent).toBe('Paused (Hold)')
+      expect(screen.getByText(/waypoint 5 of 6 · 60%/)).toBeTruthy()
+      expect(screen.getByText(/PX4 mode Hold · armed · started by Second Operator/)).toBeTruthy()
+      expect(button(/^RESUME$/).disabled).toBe(false)                                      // the controls are the ones of THAT run
+      expect(button(/^PAUSE$/).disabled).toBe(true)
+    })
+
+    it('Resume acts on the selected aircraft\'s own run and asks the page to read the runs again', async () => {
+      apiMock.latestExecution.mockResolvedValue(primaryRun)
+      apiMock.resumeExecution.mockResolvedValue({ ...decoyRun, state: 'executing', controls: primaryRun.controls })
+      panel({ rows, selectedAircraftId: 'px4-2', runs: [primaryRun, decoyRun] })
+      await waitFor(() => expect(button(/^RESUME$/).disabled).toBe(false))
+      fireEvent.click(button(/^RESUME$/))
+      await waitFor(() => expect(apiMock.resumeExecution).toHaveBeenCalledWith(decoyRun.id))
+      await waitFor(() => expect(changedSpy).toHaveBeenCalled())
+    })
+
+    it('switching the selection switches the panel: the primary\'s run, then a standby that has no run (nothing to control, with the reason)', async () => {
+      apiMock.latestExecution.mockResolvedValue(primaryRun)
+      const view = panel({ rows, selectedAircraftId: 'px4-1', runs: [primaryRun, decoyRun] })
+      expect((await screen.findByRole('status', { name: 'Execution state' })).textContent).toBe('Executing')
+      view.rerender(<MissionExecutionPanel deployment={deployment} rows={rows} selectedAircraftId="px4-3" runs={[primaryRun, decoyRun]} activePollMs={25} idlePollMs={25}/>)
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Execution state' })).toBeNull())
+      expect(screen.getByText(/MISSION STATUS · px4-3/)).toBeTruthy()
+      expect(Array.from(screen.getByRole('list', { name: 'Mission lifecycle' }).querySelectorAll('li')).map(item => item.textContent)).toEqual(['Deployed to Mission Control', 'Uploaded to PX4not started', 'Executingnot started'])
+      for (const name of [/^PAUSE$/, /^RESUME$/, /ABORT \(RETURN TO LAUNCH\)/]) expect(button(name).disabled).toBe(true)
+      expect(reasons().Pause).toBe('Nothing is running.')
+      expect(button(/START IN SIMULATION/).disabled).toBe(true)                              // other aircraft are flying: Start stays blocked
+      expect(reasons().Start).toBe('A run of this mission is in progress.')
+    })
+
+    it('without the runs of all aircraft (not read yet) it falls back to the latest run, the primary\'s', async () => {
+      apiMock.latestExecution.mockResolvedValue(primaryRun)
+      panel({ rows, selectedAircraftId: 'px4-2', runs: null })
+      expect((await screen.findByRole('status', { name: 'Execution state' })).textContent).toBe('Executing')
+    })
+
+    it('has no per-aircraft run blocks, no mission rows and no Restart button any more: those are on the aircraft cards and in Keep control', async () => {
+      apiMock.latestExecution.mockResolvedValue(primaryRun)
+      panel({ rows, selectedAircraftId: 'px4-1', runs: [primaryRun, decoyRun] })
+      await screen.findByRole('status', { name: 'Execution state' })
+      expect(screen.queryByRole('region', { name: 'Aircraft runs' })).toBeNull()
+      expect(screen.queryByRole('button', { name: /RESTART AT MISSION START/ })).toBeNull()
+      expect(document.querySelector('.mc-mission-rows')).toBeNull()
+      expect(document.querySelector('.mc-scroll-host > .mc-scroll')).toBeTruthy()           // the content scrolls inside the panel, which is as tall as the map
+    })
   })
 
   it('Start needs the in-page confirmation with the exact sentence and the pre-start checklist; nothing starts before START NOW', async () => {
@@ -260,7 +305,7 @@ describe('MissionExecutionPanel', () => {
 })
 
 
-describe('Land here and Restart at mission start', () => {
+describe('Land here', () => {
   const row = (vehicle: Record<string, unknown> | null, id = 'px4-1'): AircraftRow => ({
     id, systemId: 1, gazeboModel: 'x500_0', pose: null, stale: false, plan: { uav_id: id, role: 'primary' } as AircraftRow['plan'],
     vehicle: vehicle && { id, system_id: 1, status: 'connected', ...vehicle } as unknown as AircraftRow['vehicle'],
@@ -302,7 +347,7 @@ describe('Land here and Restart at mission start', () => {
     panel({ rows: [row(air)] })
     await waitFor(() => expect(button(/^LAND HERE$/).disabled).toBe(false))
     expect(button(/^LAND HERE$/).title).toBe('Lands at the current position and disarms')
-    expect(screen.getByText(/Abort = return to launch · Land here = land at the current position and disarm · Restart = reset the simulation to the mission start/)).toBeTruthy()
+    expect(screen.getByText(/Abort = return to launch · Land here = land at the current position and disarm\. Restart at mission start is in Keep control\./)).toBeTruthy()
     fireEvent.click(button(/^LAND HERE$/))
     const dialog = await screen.findByRole('dialog', { name: 'Confirm land here' })
     expect(dialog.textContent).toMatch(/lands the aircraft where it is now and disarms it\. It does not return to launch and it is not a motor kill/)
@@ -323,9 +368,9 @@ describe('Land here and Restart at mission start', () => {
     expect(apiMock.landHere).toHaveBeenCalledTimes(1)
     expect(await screen.findByText('px4-1 is landing at its current position.')).toBeTruthy()
     expect((await screen.findByRole('status', { name: 'Landing status' })).textContent).toMatch(/Landing… 30 m/)
-    view.rerender(<MissionExecutionPanel deployment={deployment} rows={[row({ ...air, ...landed('landing', 4), position: { relative_altitude_m: 0.5 } })]} activePollMs={25} idlePollMs={25} onRestart={restartSpy}/>)
+    view.rerender(<MissionExecutionPanel deployment={deployment} rows={[row({ ...air, ...landed('landing', 4), position: { relative_altitude_m: 0.5 } })]} activePollMs={25} idlePollMs={25}/>)
     expect((await screen.findByRole('status', { name: 'Landing status' })).textContent).toMatch(/touching down/)
-    view.rerender(<MissionExecutionPanel deployment={deployment} rows={[row({ ...ground, armed: false })]} activePollMs={25} idlePollMs={25} onRestart={restartSpy}/>)
+    view.rerender(<MissionExecutionPanel deployment={deployment} rows={[row({ ...ground, armed: false })]} activePollMs={25} idlePollMs={25}/>)
     expect((await screen.findByRole('status', { name: 'Landing status' })).textContent).toMatch(/Landed and disarmed at \d{1,2}[:.]\d{2}/)
   })
 
@@ -379,28 +424,6 @@ describe('Land here and Restart at mission start', () => {
     const lifecycle = await screen.findByRole('list', { name: 'Mission lifecycle' })
     await waitFor(() => expect(lifecycle.textContent).toMatch(/Aborted: landed in place/))
     expect(lifecycle.textContent).not.toMatch(/Aborted: landed in placelanded in place/)
-  })
-
-  it('Restart at mission start is enabled in every state: idle, armed on the ground, flying; the dialog is opened by the page', async () => {
-    for (const [latest, vehicle] of [[null, null], [finished('completed'), ground], [execution(), air], [execution({ state: 'paused' }), air]] as const) {
-      apiMock.latestExecution.mockResolvedValue(latest)
-      restartSpy.mockClear()
-      const view = panel({ rows: vehicle ? [row(vehicle)] : [] })
-      await waitFor(() => expect(button(/RESTART AT MISSION START/).disabled).toBe(false))
-      expect(button(/RESTART AT MISSION START/).title).toMatch(/restarts PX4 and Gazebo.*a flight in progress ends/)
-      fireEvent.click(button(/RESTART AT MISSION START/))
-      expect(restartSpy).toHaveBeenCalledTimes(1)
-      view.unmount()
-    }
-  })
-
-  it('Restart is disabled only without a deployed mission or for a legacy deployment, with the reason', async () => {
-    panel({ deployment: null })
-    expect(screen.getByText('No deployed mission.')).toBeTruthy()                       // nothing to restart at: no controls at all
-    expect(screen.queryByRole('button', { name: /RESTART AT MISSION START/ })).toBeNull()
-    cleanup()
-    panel({ deployment: { ...deployment, legacy: true } as unknown as MissionDeployment })
-    await waitFor(() => expect(button(/RESTART AT MISSION START/).disabled).toBe(true))
   })
 })
 

@@ -43,7 +43,7 @@ const vehicle = (id: number): Px4TelemetryVehicle => ({
 const typeOf = (id: string, label: string, where: string, start: string, task = 'x') => ({ id, label, summary: `${label}.`, size_label: where === 'centre' ? 'Area radius (m)' : '', task_type: task, objectives: [], where, start })
 const RULES = {
   types: [typeOf('area_survey', 'Area survey', 'centre', 'where'), typeOf('search_spiral', 'Search spiral', 'centre', 'where'), typeOf('relief_delivery', 'Relief delivery', 'destination', 'aircraft'),
-    typeOf('perimeter_patrol', 'Perimeter patrol', 'centre', 'where'), typeOf('waypoint_route', 'Waypoint route', 'points', 'aircraft'), typeOf('waypoints_then_drop', 'Waypoints then drop', 'points', 'aircraft')],
+    typeOf('perimeter_patrol', 'Border perimeter patrol, LoC sector', 'centre', 'where'), typeOf('waypoint_route', 'Corridor waypoint route', 'points', 'aircraft'), typeOf('waypoints_then_drop', 'Waypoints then drop', 'points', 'aircraft')],
   defaults: { speed_mps: 8, altitude_m: 50, size_m: 300, drone_count: 1 }, size_range_m: [50, 5000], max_drones: 5, rules: ['Speed defaults to the highest safe speed.'], speed_reason: 'The detector baseline was validated only at 8 m/s.',
   research_speed_mps: 8, extra_roles: ['standby', 'decoy', 'standby', 'decoy'], far_aircraft_m: 50000, point_limit: 20, decoy_offset_m: 25,
 }
@@ -97,7 +97,7 @@ function renderLab(props: { isOperator?: boolean; onMissionDeployed?: () => void
 }
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }))
 /** The rules and the verified fleet arrive asynchronously; wait for both before using the panel. */
-const TYPE_IDS: [RegExp, string][] = [[/Search spiral/, 'search_spiral'], [/Relief delivery/, 'relief_delivery'], [/Area survey/, 'area_survey'], [/Waypoint route/, 'waypoint_route'], [/Waypoints then drop/, 'waypoints_then_drop']]
+const TYPE_IDS: [RegExp, string][] = [[/Search spiral/, 'search_spiral'], [/Relief delivery/, 'relief_delivery'], [/Area survey/, 'area_survey'], [/Corridor waypoint route/, 'waypoint_route'], [/Waypoints then drop/, 'waypoints_then_drop']]
 const pickType = async (name: string | RegExp) => {
   const id = TYPE_IDS.find(([pattern]) => pattern.test(String(name instanceof RegExp ? name.source : name)))![1]
   fireEvent.change(await screen.findByLabelText('Mission type'), { target: { value: id } })
@@ -386,7 +386,7 @@ describe('Scenario assistant as the front door', () => {
   it('answers unsupported requests honestly with the closest type, and refuses to save, deploy or start', async () => {
     apiMock.parseMission
       .mockResolvedValueOnce(parse({ intent: 'unsupported', unsupported: { reason: 'Following a moving target is not supported.', closest: 'waypoint_route' },
-        question: { id: 'closest', text: 'Use Waypoint route instead?', choices: [{ id: 'closest:waypoint_route', label: 'Use Waypoint route' }, { id: 'cancel', label: 'Never mind' }] } }))
+        question: { id: 'closest', text: 'Use Corridor waypoint route instead?', choices: [{ id: 'closest:waypoint_route', label: 'Use Corridor waypoint route' }, { id: 'cancel', label: 'Never mind' }] } }))
       .mockResolvedValueOnce(parse({ intent: 'refused', refused: 'I only fill the mission draft. Saving, deploying and starting are your own buttons.' }))
     renderLab()
     await screen.findByText(/verified aircraft available/)
@@ -642,7 +642,7 @@ describe('Quick Mission page: the new type, several clicks, roles, speed and the
     await pickType(/Search spiral/)
     click('CLICK THE MAP')
     await screen.findByLabelText('Primary aircraft steps')
-    await pickType(/Waypoint route/)
+    await pickType(/Corridor waypoint route/)
     await waitFor(() => expect(lastRequest()).toMatchObject({ mission_type: 'waypoint_route', points: [{ latitude: 12.97, longitude: 77.59 }] }))
     click('ADD A WAYPOINT')
     await waitFor(() => expect(lastRequest().points).toHaveLength(2))

@@ -22,8 +22,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ATTACK_LAB_NAME = "Attack Lab"
 
-AttackType = Literal["offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency"]
-ATTACK_TYPES: tuple[str, ...] = ("offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency")
+AttackType = Literal["offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency", "consistent_drift", "intermittent_loss"]
+ATTACK_TYPES: tuple[str, ...] = ("offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency", "consistent_drift", "intermittent_loss")
+# The six types the detector was TRAINED on: the training-data generator uses only these, so adding scenario types never changes the dataset or the model.
+TRAINING_TYPES: tuple[str, ...] = ("offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency")
+# Types the live monitor can apply to any window of samples without remembering anything between ticks.
+STATELESS_TYPES: tuple[str, ...] = ("offset", "jump", "drift", "velocity_inconsistency", "consistent_drift", "intermittent_loss")
+# Intermittent GPS loss: the fix is lost for `magnitude` seconds, then back for twice that long, again and again.
+LOSS_DUTY = 3.0
 
 # Offset ramps in over this many seconds (an instantaneous step is what `jump` models).
 OFFSET_RAMP_S = 3.0
@@ -60,6 +66,8 @@ ATTACK_SPECS: dict[str, AttackSpec] = {item.type: item for item in (
     _spec("freeze", "Position freeze", "The reported position stops updating while the aircraft keeps moving.", "", 0, 0, 0, "Not used", uses_direction=False),
     _spec("noise", "Noise burst", "Random scatter is added to the reported position; it does not pull in one direction.", "m", 1, 100, 15, "Noise standard deviation", uses_direction=False),
     _spec("velocity_inconsistency", "Velocity inconsistency", "The reported velocity disagrees with how the aircraft is really moving, by a fixed bias.", "m/s", 0.5, 30, 5, "Velocity bias"),
+    _spec("consistent_drift", "Velocity-consistent drift", "A capture that is hard to notice: the reported position creeps away AND the reported velocity moves with it, so the two agree with each other.", "m/s", 0.1, 10, 1.0, "Drift rate"),
+    _spec("intermittent_loss", "Intermittent GPS loss (denial)", "The GPS fix is lost in repeating gaps: the reported position stops updating for a few seconds, comes back, and stops again.", "s", 2, 30, 6, "Length of each gap", uses_direction=False),
 )}
 DURATION_RANGE_S = (1.0, 3600.0)
 START_RANGE_S = (0.0, 86_400.0)
@@ -183,6 +191,22 @@ def inject(stream: GpsStream, attacks: Sequence[AttackConfig], seed: int) -> Inj
             out.position[mask] += noise
         elif attack.type == "velocity_inconsistency":
             out.velocity[mask] += attack.magnitude * unit
+        elif attack.type == "consistent_drift":
+            out.position[mask] += (attack.magnitude * elapsed)[:, None] * unit
+            out.velocity[mask] += attack.magnitude * unit
+        elif attack.type == "intermittent_loss":
+            period = attack.magnitude * LOSS_DUTY
+            in_gap = np.zeros(len(out.t), dtype=bool)
+            in_gap[mask] = ((out.t[mask] - attack.start_s) % period) < attack.magnitude
+            segment_start = None
+            for position_index in range(len(out.t)):
+                if in_gap[position_index]:
+                    if segment_start is None:
+                        segment_start = position_index
+                    out.position[position_index] = out.position[segment_start]
+                    out.velocity[position_index] = 0.0
+                else:
+                    segment_start = None
         first_unlabelled = mask & (attack_index < 0)
         attack_index[first_unlabelled] = index
         attack_type[first_unlabelled] = attack.type

@@ -1,3 +1,4 @@
+import { OBJECTIVES } from '../missionCatalogue'
 import type { GeographicMissionIntent, GeographicMissionObjective, GeographicUavAssignment } from '../services/auth'
 
 export const MISSION_OBJECTIVES: {
@@ -5,16 +6,16 @@ export const MISSION_OBJECTIVES: {
   title: string
   description: string
 }[] = [
-  { value: 'area_survey', title: 'Area Surveillance', description: 'Observe and survey a defined geographic area.' },
-  { value: 'search_rescue', title: 'Search and Rescue', description: 'Organize an advisory search and observation mission.' },
-  { value: 'perimeter_monitoring', title: 'Border / Perimeter Monitoring', description: 'Plan monitoring coverage along a defined boundary.' },
-  { value: 'inspection', title: 'Infrastructure Inspection', description: 'Plan inspection tasks for operator-defined sites.' },
-  { value: 'disaster_assessment', title: 'Disaster Assessment', description: 'Plan an advisory survey of a response area.' },
-  { value: 'agricultural_survey', title: 'Agricultural Surveying', description: 'Plan coverage of an operator-defined agricultural area.' },
-  { value: 'mapping_survey', title: 'Mapping and Terrain Survey', description: 'Plan a mapped area for later operator review.' },
-  { value: 'target_tracking', title: 'Target Tracking', description: 'Plan observation tasks; no tracking capability is implied.' },
-  { value: 'environmental_monitoring', title: 'Environmental Monitoring', description: 'Plan observation tasks for an operator-defined area.' },
-  { value: 'custom_mission', title: 'Custom Mission', description: 'Describe a different objective for operator review.' },
+  { value: 'area_survey', title: OBJECTIVES['area_survey'].title, description: OBJECTIVES['area_survey'].description },
+  { value: 'search_rescue', title: OBJECTIVES['search_rescue'].title, description: OBJECTIVES['search_rescue'].description },
+  { value: 'perimeter_monitoring', title: OBJECTIVES['perimeter_monitoring'].title, description: OBJECTIVES['perimeter_monitoring'].description },
+  { value: 'inspection', title: OBJECTIVES['inspection'].title, description: OBJECTIVES['inspection'].description },
+  { value: 'disaster_assessment', title: OBJECTIVES['disaster_assessment'].title, description: OBJECTIVES['disaster_assessment'].description },
+  { value: 'agricultural_survey', title: OBJECTIVES['agricultural_survey'].title, description: OBJECTIVES['agricultural_survey'].description },
+  { value: 'mapping_survey', title: OBJECTIVES['mapping_survey'].title, description: OBJECTIVES['mapping_survey'].description },
+  { value: 'target_tracking', title: OBJECTIVES['target_tracking'].title, description: OBJECTIVES['target_tracking'].description },
+  { value: 'environmental_monitoring', title: OBJECTIVES['environmental_monitoring'].title, description: OBJECTIVES['environmental_monitoring'].description },
+  { value: 'custom_mission', title: OBJECTIVES['custom_mission'].title, description: OBJECTIVES['custom_mission'].description },
 ]
 
 export const DEFAULT_GEOGRAPHIC_MISSION: GeographicMissionIntent = {

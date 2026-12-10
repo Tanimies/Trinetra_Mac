@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import execution_routes as execution
-from . import research_routes
+from . import operator_state, research_routes
 from .auth_routes import require_csrf, require_permission
 from .authorization import Permission
 from .mission_planning.geometry import distance_m
@@ -69,6 +69,7 @@ def story_add(deployment_id: str, kind: str, text: str, *, aircraft: Optional[st
         items = _story.setdefault(deployment_id, [])
         items.append(event)
         del items[:-STORY_MAX]
+    operator_state.save_story_event(deployment_id, event)
     return event
 
 
@@ -225,6 +226,15 @@ def taker_problems(vehicle: Optional[dict[str, Any]], run: Optional[dict[str, An
     return problems
 
 
+def _covering_of(deployment_id: str, aircraft_id: str) -> Optional[str]:
+    """The aircraft whose route this one is flying now by a reassign or hand-over (None: it is not covering anybody)."""
+    flown = _flown.get((deployment_id, aircraft_id))
+    active = active_mission_execution(aircraft_id)
+    if flown is None or active is None or active["id"] != flown["run_id"]:
+        return None
+    return flown.get("covering") or "another aircraft"
+
+
 def candidate_rows(context: AuthContext, deployment_id: str, original_id: str, target: Optional[tuple[float, float]]) -> list[dict[str, Any]]:
     deployment, _scenario, plan, roles = _plan_and_roles(context, deployment_id)
     live = {row["aircraft_id"]: row for row in _live_rows(context)}
@@ -237,10 +247,9 @@ def candidate_rows(context: AuthContext, deployment_id: str, original_id: str, t
         vehicle = vehicles.get(aircraft_id)
         run = active_mission_execution(aircraft_id)
         problems = taker_problems(vehicle, run)
-        if aircraft_id not in in_plan:
-            problems.append("it is not part of this deployed plan")
-        elif in_plan[aircraft_id].route is None:
-            problems.append("it has no planned route")
+        covering = _covering_of(deployment["id"], aircraft_id)
+        if covering is not None and covering != original_id:
+            problems.append(f"it is already covering {covering}'s route")
         airborne = _is_airborne(vehicle)
         position = _position(vehicle)
         rows.append({"aircraft_id": aircraft_id, "role": roles.get(aircraft_id), "state": "airborne" if airborne else "on the ground" if airborne is False else "unknown",
@@ -304,6 +313,7 @@ def threat_summary(deployment_id: str = Query(min_length=1, max_length=64), cont
                   aircraft=acked, data={"probability": round(probabilities[acked], 3), "reminder": entry["reminder_probability"]})
         with _lock:
             _acks.pop((dep_key, acked), None)
+        operator_state.clear_ack(dep_key, acked)
     ack = _acks.get((deployment["id"], aircraft_id or ""))
     suggestion = None
     if best is not None and level != "clear" and ack is None:
@@ -359,6 +369,7 @@ def continue_monitoring(aircraft_id: str, payload: ContinueRequest, request: Req
     entry = {"at": _now_iso(), "by": context.user.full_name, "reminder_probability": reminder if reminder is not None else 1.01, "probability_then": probability}
     with _lock:
         _acks[(deployment["id"], aircraft_id)] = entry
+    operator_state.save_ack(deployment["id"], aircraft_id, entry)
     text = (f"{context.user.full_name} chose to keep flying and keep monitoring {aircraft_id} (probability {probability:.0%}); it will be raised again at {reminder:.0%}." if isinstance(probability, (int, float)) and reminder is not None
             else f"{context.user.full_name} chose to keep flying and keep monitoring {aircraft_id}.")
     story_add(deployment["id"], "operator_continue_monitoring", text, aircraft=aircraft_id, by=context.user.full_name, data={"reminder": reminder, "probability": probability})
@@ -418,6 +429,7 @@ def resume_on_track(aircraft_id: str, payload: ResumeRequest, request: Request, 
             derived = remaining_route(aircraft, rejoin["index"], position, (vehicle.get("position") or {}).get("relative_altitude_m"))
             started = execution._start_one(request, context, deployment, derived, in_air=True)
             _flown[(deployment["id"], aircraft_id)] = {"run_id": started["id"], "aircraft": derived}
+            operator_state.save_flown(deployment["id"], aircraft_id, started["id"], derived)
             flying, state, reason = _await_executing(started["id"])
             if not flying:
                 raise _error(502, "resume_failed", f"The new mission on {aircraft_id} did not start flying ({state}): {reason}")
@@ -472,7 +484,16 @@ def reassign(aircraft_id: str, payload: ReassignRequest, request: Request, conte
              _csrf: AuthContext = Depends(require_csrf)) -> dict:
     if not payload.confirm:
         raise _error(422, "confirmation_required", "Confirm the handover first (see what will happen to both aircraft).")
-    taker = payload.taker
+    return perform_reassign(request, context, aircraft_id, payload.deployment_id, payload.taker, payload.original)
+
+
+def perform_reassign(request: Request, context: AuthContext, aircraft_id: str, deployment_id: str, taker: str, original: str) -> dict:
+    """THE one hand-over: `taker` flies the rest of `aircraft_id`'s route; `aircraft_id` does `original`. Used by Reassign and by the threat-response hand-over button.
+
+    The taker may be an aircraft that is not in the deployed plan (a standby): its route is derived at run time from the original's remaining route and recorded in the
+    run record, the story and the audit log. The approved plan version is never changed.
+    """
+    payload = ReassignRequest(deployment_id=deployment_id, taker=taker, original=original, confirm=True)
     if taker == aircraft_id:
         raise _error(409, "same_aircraft", "An aircraft cannot take over from itself.")
     deployment, scenario, plan, roles, original_plan, run, progress, original_vehicle, rejoin = _reassign_context(context, aircraft_id, payload.deployment_id)
@@ -482,11 +503,12 @@ def reassign(aircraft_id: str, payload: ReassignRequest, request: Request, conte
         raise _error(409, "taker_unknown", f"{taker} is not an aircraft of this simulation.")
     if not chosen["ready"]:
         raise _error(409, "taker_not_ready", f"{taker} cannot take over: " + "; ".join(chosen["not_ready_reasons"]) + ".", reasons=chosen["not_ready_reasons"])
-    taker_plan = next(item for item in plan.aircraft if item.uav_id == taker)
+    taker_plan = next((item for item in plan.aircraft if item.uav_id == taker), None)
     taker_vehicle = _vehicle(taker)
     taker_run = active_mission_execution(taker)
     base = remaining_route(original_plan, rejoin["index"], _position(taker_vehicle), (taker_vehicle.get("position") or {}).get("relative_altitude_m") if _is_airborne(taker_vehicle) else None)
-    derived = taker_plan.model_copy(update={"route": base.route})
+    derived = (taker_plan or original_plan).model_copy(update={"uav_id": taker, "route": base.route, "role": roles.get(aircraft_id) or "primary", "decoy_of": None,
+                                                                "start_location": None if taker_plan is None else taker_plan.start_location})
     detail: dict[str, Any] = {"taker": taker, "original": payload.original, "rejoin": rejoin, "taker_was": chosen["state"]}
     steps: list[str] = []
     try:
@@ -501,8 +523,9 @@ def reassign(aircraft_id: str, payload: ReassignRequest, request: Request, conte
             update_mission_execution(taker_run["id"], state="aborted", reason=f"Released so {taker} could take over {aircraft_id}'s route (reassign).", finished=True)
             steps.append(f"{taker}'s previous run was ended")
         started = execution._start_one(request, context, deployment, derived, in_air=bool(_is_airborne(taker_vehicle)))       # FIRST the taker: if it cannot start, nothing about the original has changed
-        _flown[(deployment["id"], taker)] = {"run_id": started["id"], "aircraft": derived}
-        steps.append(f"{taker} started the remaining route (run {started['id'][:8]})")
+        _flown[(deployment["id"], taker)] = {"run_id": started["id"], "aircraft": derived, "covering": aircraft_id}
+        operator_state.save_flown(deployment["id"], taker, started["id"], derived, covering=aircraft_id)
+        steps.append(f"{taker} started the remaining route (run {started['id'][:8]})" + ("" if taker_plan is not None else f"; {taker} is not in the deployed plan, so this route was assigned to it now and recorded in its run"))
         flying, state, reason = _await_executing(started["id"])
         if not flying:
             raise _error(502, "taker_not_flying", f"{taker}'s new run did not start flying ({state}): {reason}")
@@ -534,7 +557,7 @@ def reassign(aircraft_id: str, payload: ReassignRequest, request: Request, conte
         detail["original_failed"] = True
     new_original_role = "decoy" if payload.original == "decoy" else "standby"
     taker_role = roles.get(aircraft_id) or "primary"
-    research_routes.ROLE_OVERRIDES.setdefault(deployment["id"], {}).update({taker: taker_role, aircraft_id: new_original_role})
+    operator_state.set_roles(deployment["id"], {taker: taker_role, aircraft_id: new_original_role})
     research_routes._roles_cache.clear()
     continuity.watch("handover", aircraft_id, taker, deployment["id"], (run or {}).get("id"), started["id"], context.user.full_name)
     message = f"{taker} took over {aircraft_id}'s route from waypoint {rejoin['waypoint_number']} of {rejoin['of']} as {taker_role}; {original_result}."

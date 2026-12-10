@@ -422,6 +422,8 @@ export const api = {
     if (!response.ok) throw await responseError(response)
     return response.blob()
   },
+  rearmExperiment: (id: string) => request<import('../components/attackLabTypes').Experiment>(`/api/attack-lab/experiments/${encodeURIComponent(id)}/rearm`, { method: 'POST', body: '{}' }),
+  activeAttacks: async () => (await request<{ attacks: import('../components/attackLabTypes').ActiveAttack[] }>('/api/attack-lab/active')).attacks,
   repinExperiment: (id: string) => request<import('../components/attackLabTypes').Experiment>(`/api/attack-lab/experiments/${encodeURIComponent(id)}/repin`, { method: 'POST' }),
   deleteExperiment: (id: string) => request<void>(`/api/attack-lab/experiments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   researchModelInfo: () => request<import('../components/attackLabTypes').ModelInfo>('/api/research/model-info'),

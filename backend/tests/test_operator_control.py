@@ -170,3 +170,82 @@ def test_run_record_keeps_the_attack_story_of_its_flight():
     assert [item["text"] for item in story] == ["Probability rose to 62 %"]
     assert story[0]["aircraft"] == "px4-1"
     assert live_experiments._attack_story(_Run(), datetime.now(timezone.utc) - timedelta(seconds=30)) == []
+
+
+# ---------------------------------------------------------------------------------------------------- persistence: what the operator decided survives a backend restart
+def _simulate_restart():
+    """What a restart does to the in-memory stores, then what start-up does to fill them again."""
+    from app import operator_control, operator_state, research_routes
+    operator_control.reset_for_tests()
+    research_routes.ROLE_OVERRIDES.clear()
+    return operator_state.restore()
+
+
+def test_roles_acknowledgements_story_and_flown_route_come_back_after_a_restart():
+    from app import operator_control, operator_state, research_routes
+    from app.mission_planning.schemas import AircraftPlan
+    operator_control.reset_for_tests(); research_routes.ROLE_OVERRIDES.clear()
+    dep = "dep-restart-1"
+    operator_state.set_roles(dep, {"px4-4": "primary", "px4-1": "standby"})
+    operator_state.save_ack(dep, "px4-1", {"at": "2026-11-19T10:00:00Z", "by": "A. Operator", "reminder_probability": 0.6, "probability_then": 0.33})
+    operator_control.story_add(dep, "operator_reassign", "A. Operator handed px4-1's route to px4-4.", aircraft="px4-1", by="A. Operator")
+    operator_control.story_add(dep, "operator_continue_monitoring", "Kept monitoring px4-2.", aircraft="px4-2", by="A. Operator", data={"reminder": 0.6})
+    planned = _aircraft()
+    operator_state.save_flown(dep, "px4-4", "a" * 32, planned)
+    counts = _simulate_restart()
+    assert counts["roles"] >= 1 and counts["ack"] >= 1 and counts["story"] >= 2 and counts["flown"] >= 1
+    assert research_routes.ROLE_OVERRIDES[dep] == {"px4-4": "primary", "px4-1": "standby"}
+    assert operator_control._acks[(dep, "px4-1")]["reminder_probability"] == 0.6
+    assert [item["kind"] for item in operator_control.story_for(dep)][-2:] == ["operator_reassign", "operator_continue_monitoring"]
+    assert operator_control._flown[(dep, "px4-4")]["run_id"] == "a" * 32
+    restored = operator_control._flown[(dep, "px4-4")]["aircraft"]
+    assert restored.model_dump(mode="json") == planned.model_dump(mode="json") and isinstance(restored, AircraftPlan)
+
+
+def test_a_cleared_acknowledgement_stays_cleared_after_a_restart():
+    from app import operator_control, operator_state
+    dep = "dep-restart-2"
+    operator_state.save_ack(dep, "px4-2", {"at": "t", "by": "x", "reminder_probability": 0.5, "probability_then": 0.2})
+    operator_state.clear_ack(dep, "px4-2")
+    _simulate_restart()
+    assert (dep, "px4-2") not in operator_control._acks
+
+
+def test_a_storage_failure_never_breaks_the_control(monkeypatch):
+    from app import operator_control, operator_state
+    monkeypatch.setattr(operator_state.database, "operator_state_put", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full")))
+    event = operator_control.story_add("dep-restart-3", "operator_resume_on_track", "still recorded in memory")
+    assert event["text"] == "still recorded in memory" and operator_control.story_for("dep-restart-3")[-1]["text"] == "still recorded in memory"
+
+
+def test_the_story_kept_in_the_database_is_trimmed_to_the_newest_items():
+    from app import operator_control, operator_state
+    from app.persistence import database
+    dep = "dep-restart-4"
+    for index in range(database.STORY_KEEP + 25):
+        operator_control.story_add(dep, "note", f"event {index}")
+    _simulate_restart()
+    texts = [item["text"] for item in operator_control.story_for(dep)]
+    assert len(texts) == min(database.STORY_KEEP, operator_control.STORY_MAX) and texts[-1] == f"event {database.STORY_KEEP + 24}"
+
+
+
+def test_a_standby_outside_the_plan_is_a_ready_taker_and_one_already_covering_another_aircraft_is_not(monkeypatch):
+    from types import SimpleNamespace
+    plan = SimpleNamespace(aircraft=[SimpleNamespace(uav_id="px4-1", route=object())])           # px4-5 and px4-6 are NOT in the deployed plan
+    roles = {"px4-1": "primary", "px4-5": "standby", "px4-6": "standby", "px4-7": "standby"}
+    monkeypatch.setattr(oc, "_plan_and_roles", lambda context, deployment_id: ({"id": "dep"}, None, plan, roles))
+    monkeypatch.setattr(oc, "_vehicles", lambda: [_vehicle(id="px4-1"), _vehicle(id="px4-5"), _vehicle(id="px4-6"), _vehicle(id="px4-7", battery={"remaining_percent": 12})])
+    monkeypatch.setattr(oc, "_live_rows", lambda context: [])
+    monkeypatch.setattr(oc, "active_mission_execution", lambda uav: {"id": "run-6", "state": "executing"} if uav == "px4-6" else None)
+    oc._flown[("dep", "px4-6")] = {"run_id": "run-6", "aircraft": None, "covering": "px4-2"}
+    try:
+        rows = {row["aircraft_id"]: row for row in oc.candidate_rows(None, "dep", "px4-1", None)}
+        assert rows["px4-5"]["ready"] is True and rows["px4-5"]["not_ready_reasons"] == []              # not in the plan, but ready: a runtime assignment
+        assert rows["px4-6"]["ready"] is False and rows["px4-6"]["not_ready_reasons"][-1] == "it is already covering px4-2's route"
+        assert rows["px4-7"]["ready"] is False and any("battery" in item for item in rows["px4-7"]["not_ready_reasons"])
+        # asked about the aircraft it already covers, it is not blocked by that
+        again = {row["aircraft_id"]: row for row in oc.candidate_rows(None, "dep", "px4-2", None)}
+        assert not any("covering" in item for item in again["px4-6"]["not_ready_reasons"])
+    finally:
+        oc._flown.pop(("dep", "px4-6"), None)

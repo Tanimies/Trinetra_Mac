@@ -168,6 +168,7 @@ def block_real_wsl(monkeypatch):
     stub = types.SimpleNamespace(run=blocked_run, Popen=blocked_popen, TimeoutExpired=subprocess.TimeoutExpired, CalledProcessError=subprocess.CalledProcessError,
                                  CompletedProcess=subprocess.CompletedProcess, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT)
     monkeypatch.setattr(mission_executor, "subprocess", stub)
+    mission_executor.reset_status_share()
     monkeypatch.setattr(fleet_manager, "subprocess", stub)
 
     def refuse_executor(action, **kwargs):

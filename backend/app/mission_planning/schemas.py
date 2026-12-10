@@ -175,6 +175,8 @@ class AircraftPlan(StrictModel):
     # The name the user gave this aircraft (Quick Mission: UAV-1, UAV-2, ... by default). Display only: nothing is commanded by name.
     callsign: Optional[str] = Field(default=None, min_length=1, max_length=40)
     role: Optional[AircraftRole] = None
+    # A decoy flies beside ONE primary: the id of that primary (omitted from the stored plan when empty, so older plans keep their hash).
+    decoy_of: Optional[str] = Field(default=None, pattern=r"^px4-[1-9][0-9]{0,2}$")
     priority: int = Field(default=2, ge=1, le=3)
     reassignable: bool = True
     task_type: Optional[TaskType] = None
@@ -193,6 +195,8 @@ class AircraftPlan(StrictModel):
         data = handler(self)
         if data.get("callsign") is None:
             data.pop("callsign", None)
+        if data.get("decoy_of") is None:
+            data.pop("decoy_of", None)
         return data
 
 
@@ -206,6 +210,9 @@ class MissionPlan(StrictModel):
     auto_limits: AutoLimits = Field(default_factory=AutoLimits)
     notes: str = Field(default="", max_length=500)
     allow_multiple_primary: bool = False
+    # Height of the launch site above mean sea level (m). The simulator's home altitude is set from it, so PX4's altitude AMSL and the map's elevation figures are those of the
+    # place. Omitted from the stored plan when empty (older plans keep their content). The Gazebo ground itself stays flat: only the numbers are real.
+    launch_altitude_m: Optional[float] = Field(default=None, ge=-500, le=9000, allow_inf_nan=False)
     selected_uav_ids: list[str] = Field(default_factory=list, max_length=PLAN_MAX_AIRCRAFT)
     activated_uav_ids: list[str] = Field(default_factory=list, max_length=PLAN_MAX_AIRCRAFT)
     aircraft: list[AircraftPlan] = Field(default_factory=list, max_length=PLAN_MAX_AIRCRAFT)
@@ -216,6 +223,13 @@ class MissionPlan(StrictModel):
     @classmethod
     def trim(cls, value: str) -> str:
         return value.strip()
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_launch_altitude(self, handler):
+        data = handler(self)
+        if data.get("launch_altitude_m") is None:
+            data.pop("launch_altitude_m", None)
+        return data
 
     @model_validator(mode="after")
     def validate_structure(self) -> "MissionPlan":
@@ -231,4 +245,8 @@ class MissionPlan(StrictModel):
             raise ValueError("Selected aircraft IDs must be unique")
         if any(item not in self.selected_uav_ids for item in ids):
             raise ValueError("Aircraft assignments must belong to the selected fleet")
+        roles = {item.uav_id: item.role for item in self.aircraft}
+        for item in self.aircraft:
+            if item.decoy_of is not None and (item.role != "decoy" or roles.get(item.decoy_of) != "primary"):
+                raise ValueError(f"{item.uav_id}: decoy_of must name a primary aircraft of this plan, and only a decoy can have it")
         return self

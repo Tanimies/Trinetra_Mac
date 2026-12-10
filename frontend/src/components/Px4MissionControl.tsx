@@ -9,9 +9,12 @@ import { GazeboPoseMirror } from './GazeboPoseMirror'
 import { MapErrorBoundary } from './MapErrorBoundary'
 import { ThreatMonitor } from './ThreatMonitor'
 import { ContinuityPanel } from './ContinuityPanel'
-import { AircraftRail, DiagnosticsTabs, OperatorActions, ThreatPanel, useVisiblePolling } from './MissionControlRedesign'
+import { AircraftGrid, DiagnosticsTabs, OperatorActions, useVisiblePolling, type ControlDialog } from './MissionControlRedesign'
+import { useFleetRuns } from './useFleetRuns'
 import { SimulationLocationNotice } from './SimulationLocationNotice'
+import { FollowControl, NO_BEACON, ThreatBeacon, followOptions, type FollowTarget, type ThreatBeaconState } from './MapFollowAndBeacon'
 import { MissionExecutionPanel } from './MissionExecutionPanel'
+import { ActiveAttackBanner } from './ActiveAttack'
 import { MissionSwitchBanner } from './MissionSwitchBanner'
 import { RestartDialog } from './RestartDialog'
 import { useDeploymentOverview } from './useDeploymentOverview'
@@ -19,7 +22,7 @@ import type { ExecutionEvent } from '../services/api'
 import type { Tier } from './attackLabTypes'
 import { mergePx4TelemetryStream } from '../services/telemetryStreams'
 import {
-  AlertsPanel, BatteryPanel, FlightLog, GazeboPanel, HeaderStrip, MapToolbar,
+  BatteryPanel, FlightLog, GazeboPanel, HeaderStrip, MapToolbar,
   SystemStatus, type ChipState, type StatusChip,
 } from './MissionControlPanels'
 import {
@@ -28,6 +31,7 @@ import {
 import './px4-mission-control.css'
 import './mission-control-dashboard.css'
 import './mission-control-redesign.css'
+import './mission-control-layout.css'
 
 type LinkState = 'checking' | 'connecting' | 'connected' | 'disabled' | 'stale' | 'offline' | 'unauthorized'
 
@@ -86,6 +90,9 @@ type Px4MissionControlProps = {
   canManageFleet?: boolean
 }
 
+/** The last Follow choice of this browser session (state only; nothing is stored on disk). */
+let rememberedFollowTarget: FollowTarget = 'selected'
+
 export function Px4MissionControl({ notice = '', onDismissNotice, onOpenScenarioLab, canManageFleet = false }: Px4MissionControlProps = {}) {
   const [snapshot, setSnapshot] = useState<Px4TelemetrySnapshot | null>(null)
   const [status, setStatus] = useState<LinkState>('checking')
@@ -100,13 +107,20 @@ export function Px4MissionControl({ notice = '', onDismissNotice, onOpenScenario
   const newerWaiting = Boolean(latestDeployment && executionDeployment && latestDeployment.id !== executionDeployment.id)
   const pinned = newerWaiting && (executionSummary?.active || switchedTo !== latestDeployment!.id)
   const deployment: MissionDeployment | null = pinned ? executionDeployment : latestDeployment
+  const hasPlan = Boolean(deployment && !isLegacyDeployment(deployment))
+  // The newest run of every aircraft: the Deployed mission panel and the controls follow the selected aircraft.
+  const { runs: fleetRuns, reload: reloadRuns } = useFleetRuns(hasPlan ? deployment!.id : null)
   // The one restart dialog of the page: "Restart at mission start" (the deployment shown) and "Switch and restart at the new start" (the newest deployment).
   const [restart, setRestart] = useState<{ purpose: 'restart' | 'switch'; deployment: MissionDeployment; resume: RestartJob | null } | null>(null)
   const [locationKey, setLocationKey] = useState(0)    // bumped after a restart so the location notice reads the new position at once
   const [layers, setLayers] = useState<MapLayers>(DEFAULT_LAYERS)
   const [basemap, setBasemap] = useState<Basemap>(readLiveBasemap)  // stored choice, otherwise the street default
   const chooseBasemap = (next: Basemap) => { setBasemap(next); storeLiveBasemap(next) }
-  const [follow, setFollow] = useState(false)
+  // Follow: WHICH aircraft the camera follows is its own choice (an id, "selected", or none); the choice is kept for the session.
+  const [followTarget, setFollowTarget] = useState<FollowTarget>(rememberedFollowTarget)
+  const [following, setFollowing] = useState(false)
+  const [followNote, setFollowNote] = useState('')
+  const [beacon, setBeacon] = useState<ThreatBeaconState>(NO_BEACON)
   const [fitSignal, setFitSignal] = useState(0)
   const [acknowledged, setAcknowledged] = useState<Set<string>>(new Set())
   const [log, setLog] = useState<LogEntry[]>([])
@@ -115,7 +129,7 @@ export function Px4MissionControl({ notice = '', onDismissNotice, onOpenScenario
   const previousObserved = useRef<Observed | null>(null)
   const [threatAlerts, setThreatAlerts] = useState<Alert[]>([])
   const [threatTiers, setThreatTiers] = useState<Record<string, Tier>>({})
-  const [dialog, setDialog] = useState<{ kind: 'resume' | 'reassign' | 'switch' | 'respond'; aircraftId: string; taker?: string; action?: 'hold' | 'return_to_launch' } | null>(null)
+  const [dialog, setDialog] = useState<ControlDialog>(null)
   const addThreatAlerts = useCallback((entries: Alert[]) => setThreatAlerts(current => [...current, ...entries].slice(-30)), [])
 
   useEffect(() => {
@@ -229,9 +243,28 @@ export function Px4MissionControl({ notice = '', onDismissNotice, onOpenScenario
   const rows = useMemo(() => buildAircraftRows(vehicles, plan, poses), [vehicles, plan, poses])
   const overlay = useMemo(() => buildMissionOverlay(plan), [plan])
   const selectedRow = rows.find(row => row.id === selectedId) ?? rows[0] ?? null
+  const activeAttacks = useVisiblePolling(() => Promise.resolve(api.activeAttacks?.()).then(list => list ?? []), 1000).value ?? []
   const selectedVehicleId = selectedRow?.vehicle ? selectedRow.id : null
 
   const select = useCallback((id: string) => setSelectedId(id), [])
+  const primaryId = rows.find(row => row.plan?.role === 'primary')?.id ?? rows[0]?.id ?? null
+  const wanted = followTarget === 'selected' ? selectedRow?.id ?? null : followTarget === 'none' ? null : followTarget
+  const wantedPresent = wanted !== null && rows.some(row => row.id === wanted)
+  const effectiveFollowId = wanted === null ? null : wantedPresent ? wanted : primaryId          // an aircraft that left the deployment: back to the primary
+  const fellBack = wanted !== null && !wantedPresent && effectiveFollowId !== null
+  const followId = following ? effectiveFollowId : null
+  const roleOf = Object.fromEntries(rows.map(row => [row.id, row.plan?.role ?? 'none']))
+  const chooseFollow = (next: FollowTarget) => {
+    rememberedFollowTarget = next
+    setFollowTarget(next); setFollowNote('')
+    setFollowing(next !== 'none')
+  }
+  const toggleFollow = () => { setFollowNote(''); if (following) setFollowing(false); else { if (followTarget === 'none') chooseFollow(primaryId ?? 'selected'); else setFollowing(true) } }
+  const activateBeacon = (aircraftId: string | null) => {
+    const id = aircraftId ?? primaryId
+    if (id) { select(id); chooseFollow(id) }
+    document.querySelector('[data-mc-panel=threat]')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  }
   const alerts = useMemo(() => deriveAlerts({
     rows, health: health.value, healthError: health.failed, fleet: fleet.value, fleetError: fleet.failed,
     streamStatus: status, hasDeployment: Boolean(deployment), extra: threatAlerts,
@@ -270,8 +303,10 @@ export function Px4MissionControl({ notice = '', onDismissNotice, onOpenScenario
   ]
 
   const summaryData = summary.value
-  const changed = () => { summary.refresh(); void refreshOverview() }
-  const hasPlan = Boolean(deployment && !isLegacyDeployment(deployment))
+  const changed = () => { summary.refresh(); void refreshOverview(); reloadRuns() }
+  const selectedRun = fleetRuns === null ? undefined : fleetRuns.find(item => item.aircraft_id === selectedRow?.id) ?? null
+  const restartBlocked = !deployment ? 'No mission is deployed.' : !hasPlan ? 'This legacy deployment has no mission start.' : ''
+  const openRestart = hasPlan ? () => setRestart({ purpose: 'restart', deployment: deployment!, resume: null }) : undefined
   return <section className="mc-dashboard" aria-label="Live PX4 mission control">
     {notice && <div className="mc-deploy-notice" role="status"><CheckCircle2 size={15}/><span>{notice}</span>
       {onDismissNotice && <button type="button" onClick={onDismissNotice}>DISMISS</button>}</div>}
@@ -283,41 +318,37 @@ export function Px4MissionControl({ notice = '', onDismissNotice, onOpenScenario
     <HeaderStrip deployment={deployment} loading={!deploymentLoaded} chips={chips} onOpenScenarioLab={onOpenScenarioLab} loadingSeconds={overviewWaiting} loadError={overviewError} onRetryLoad={() => void refreshOverview()}/>
     {error && <div className="px4-inline-error" role="status"><AlertTriangle size={15}/>{error}</div>}
 
-    {/* The GPS threat assessment is the first thing on the page, above the map. */}
-    <ThreatPanel deploymentId={hasPlan ? deployment!.id : null} onReassign={(aircraftId, taker) => setDialog({ kind: 'reassign', aircraftId, taker })} onRespond={(aircraftId, action) => setDialog({ kind: 'respond', aircraftId, action })}/>
-
-    {/* Where the simulated aircraft is relative to the deployed mission; the restart is always an explicit, confirmed action. */}
-    {hasPlan && <section className="panel mc-location" aria-label="Mission location">
+    {/* A slim strip when the simulated aircraft is away from the mission start; the restart is always an explicit, confirmed action. */}
+    {hasPlan && <section className="panel mc-location" aria-label="Mission location" data-mc-panel="location">
       <SimulationLocationNotice key={locationKey} scenarioId={deployment!.scenario_id} versionId={deployment!.scenario_version_id} canRelocate={canManageFleet} inFlight={Boolean(executionSummary?.active)}
         onRestart={() => setRestart({ purpose: 'restart', deployment: deployment!, resume: null })}/>
     </section>}
 
-    <div className="mc-main">
-      <div className="mc-rail mc-rail-left">
-        <AircraftRail rows={rows} selectedId={selectedRow?.id ?? null} onSelect={select} threatTiers={threatTiers} summary={summaryData}/>
-      </div>
-      <section className="panel mc-map-panel" aria-label="Mission map">
-        <div className="panel-heading"><div><span className="eyebrow">LIVE GEOSPATIAL PICTURE <span className={status === 'connected' ? 'live-dot' : 'px4-link-dot'}/></span><h3>Mission map · CesiumJS 3D</h3></div><span className="px4-map-caption">WGS84 · {statusLabel[status]}</span></div>
-        <MapToolbar layers={layers} onLayers={setLayers} basemap={basemap} onBasemap={chooseBasemap} follow={follow} onFollow={setFollow}
-          onFit={() => setFitSignal(value => value + 1)} selectedId={selectedVehicleId}/>
-        <div className="mc-map-frame"><MapErrorBoundary label="The mission map"><CesiumLiveMap vehicles={vehicles} selected={selectedVehicleId} onSelect={select} overlay={overlay} layers={layers} basemap={basemap} follow={follow} fitSignal={fitSignal}/></MapErrorBoundary>
-          {vehicles.length === 0 && overlay === null && <div className="mc-map-empty" role="note">No aircraft position and no mission route to draw yet. The map fills in as soon as telemetry or a deployed mission arrives.</div>}</div>
-      </section>
-      <div className="mc-rail mc-rail-right">
-        <MissionExecutionPanel deployment={deployment} rows={rows} onEvents={addExecutionEvents}
-          onRestart={hasPlan ? () => setRestart({ purpose: 'restart', deployment: deployment!, resume: null }) : undefined}/>
-        <OperatorActions deploymentId={hasPlan ? deployment!.id : null} selected={selectedRow} summary={summaryData} dialog={dialog} onDialog={setDialog} onChanged={changed}/>
-        <AlertsPanel alerts={alerts} acknowledged={acknowledged} onAcknowledge={id => setAcknowledged(current => new Set(current).add(id))}/>
-      </div>
-    </div>
+    <ActiveAttackBanner attacks={activeAttacks}/>
 
-    {/* The detector's own per-aircraft cards (evidence, ranked responses) stay one click away. */}
-    <details className="panel mc-details">
-      <summary>GPS threat details by aircraft</summary>
-      <ThreatMonitor canRecord onTierTransitions={addThreatAlerts} onTiers={setThreatTiers}
-        onRestart={hasPlan ? () => setRestart({ purpose: 'restart', deployment: deployment!, resume: null }) : undefined}/>
-    </details>
+    {/* One full-width GPS threat section: headline and alerts, a card per aircraft, the detail strip with every response, the attack story and the response log. */}
+    <ThreatMonitor canRecord onTierTransitions={addThreatAlerts} onTiers={setThreatTiers} onRestart={openRestart} deploymentId={hasPlan ? deployment!.id : null}
+      selectedId={selectedRow?.id ?? null} onSelect={select} fleet={rows.map(row => ({ id: row.id, role: row.plan?.role ?? null }))} alerts={alerts} acknowledgedAlerts={acknowledged} onAcknowledgeAlert={id => setAcknowledged(current => new Set(current).add(id))}
+      onReassign={(aircraftId, taker) => setDialog({ kind: 'reassign', aircraftId, taker })} onRespond={(aircraftId, action) => setDialog({ kind: 'respond', aircraftId, action })} onThreatState={setBeacon}/>
 
+    {/* Row 2: the map (its own sized, clipped container) and the Deployed mission panel at the same height. */}
+    <section className="panel mc-map-panel" aria-label="Mission map" data-mc-panel="map">
+      <div className="panel-heading"><div><span className="eyebrow">LIVE GEOSPATIAL PICTURE <span className={status === 'connected' ? 'live-dot' : 'px4-link-dot'}/></span><h3>Mission map · CesiumJS 3D</h3></div><span className="px4-map-caption">WGS84 · {statusLabel[status]}</span></div>
+      <MapToolbar layers={layers} onLayers={setLayers} basemap={basemap} onBasemap={chooseBasemap} onFit={() => setFitSignal(value => value + 1)}
+        followControl={<FollowControl options={followOptions(rows)} target={followTarget} following={following && effectiveFollowId !== null} effectiveId={effectiveFollowId}
+          note={fellBack ? `${wanted} is no longer in the deployment: following ${effectiveFollowId}.` : followNote} onTarget={chooseFollow} onToggle={toggleFollow}/>}
+        beacon={<ThreatBeacon state={beacon} onActivate={activateBeacon}/>}/>
+      <div className="mc-map-frame"><MapErrorBoundary label="The mission map"><CesiumLiveMap vehicles={vehicles} selected={selectedVehicleId} onSelect={select} overlay={overlay} layers={layers} basemap={basemap} reported={activeAttacks} followId={followId} onFollowInterrupted={() => { setFollowing(false); setFollowNote('Following stopped: you moved the map. Press FOLLOW to resume.') }} roles={roleOf} fitSignal={fitSignal}/></MapErrorBoundary>
+        {vehicles.length === 0 && overlay === null && <div className="mc-map-empty" role="note">No aircraft position and no mission route to draw yet. The map fills in as soon as telemetry or a deployed mission arrives.</div>}</div>
+    </section>
+    <MissionExecutionPanel deployment={deployment} rows={rows} onEvents={addExecutionEvents} selectedAircraftId={selectedRow?.id ?? null} runs={fleetRuns} onChanged={changed}/>
+
+    {/* Row 3: the aircraft as compact cards, and the controls of the selected aircraft. */}
+    <AircraftGrid rows={rows} selectedId={selectedRow?.id ?? null} onSelect={select} threatTiers={threatTiers} summary={summaryData}/>
+    <OperatorActions deploymentId={hasPlan ? deployment!.id : null} selected={selectedRow} summary={summaryData} run={selectedRun} dialog={dialog} onDialog={setDialog} onChanged={changed}
+      onRestart={openRestart} restartBlocked={restartBlocked}/>
+
+    {/* Row 4: the diagnostics, one tab open at a time. */}
     <DiagnosticsTabs panels={{
       log: <><FlightLog entries={mergeLog(log, executionLog)}/><ContinuityPanel/></>,
       pose: <GazeboPanel rows={rows} snapshot={gazebo.value} error={gazebo.failed ? 'Gazebo pose data could not be read from the backend.' : ''}>
@@ -330,6 +361,7 @@ export function Px4MissionControl({ notice = '', onDismissNotice, onOpenScenario
       status: <SystemStatus chips={chips} verified={summaryData?.counts.verified ?? fleet.value?.verified_count ?? null} withMission={summaryData?.counts.with_mission ?? rows.filter(row => row.plan).length} openAlerts={openAlerts} notVerified={summaryData?.counts.not_verified}/>,
       batteries: <BatteryPanel rows={rows}/>,
     }}/>
+
     {restart && <RestartDialog deploymentId={restart.deployment.id} purpose={restart.purpose} resumeJob={restart.resume}
       missionLabel={`${restart.deployment.scenario_title} v${restart.deployment.scenario_version_number ?? '?'}`} onClose={() => setRestart(null)}
       missionAircraft={deploymentPlan(restart.deployment)?.aircraft.length} runningAircraft={vehicles.filter(item => item.status === 'connected').length}

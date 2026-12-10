@@ -23,8 +23,8 @@ def attack(type_, start=20, duration=30, magnitude=None, direction=0.0):
                         magnitude=spec.default if magnitude is None else magnitude)
 
 
-def test_single_shared_schema_covers_the_six_types_with_ranges():
-    assert set(ATTACK_TYPES) == set(ATTACK_SPECS) == {"offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency"}
+def test_single_shared_schema_covers_the_eight_types_with_ranges():
+    assert set(ATTACK_TYPES) == set(ATTACK_SPECS) == {"offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency", "consistent_drift", "intermittent_loss"}
     limits = attack_limits()
     assert {item["type"] for item in limits["types"]} == set(ATTACK_TYPES)
     assert limits["display_name"] == "Attack Lab"

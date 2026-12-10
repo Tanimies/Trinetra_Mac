@@ -187,9 +187,11 @@ def windows_memory_gb() -> float:
 
 
 def recommended_wslconfig(total_gb: float, logical_cpus: int, aircraft: int = 6) -> str:
-    """A .wslconfig sized to this computer, leaving enough for Windows. Measured on the reference laptop (15.4 GB, 8 threads): 5-6 aircraft use about 2.6 GB
-    of WSL memory and 2-4 threads (docs/FLEET_CAPACITY.md); the rest of the machine's memory is what Windows and the browser need."""
-    memory = max(3, min(int(total_gb * 0.30), 8))              # WSL peaked near 2.6 GB with 5 aircraft; 30 % of the machine, 3 to 8 GB
+    """A .wslconfig sized to this computer, leaving enough for Windows. Rule: 30 % of the machine's memory, at least 3 GB and at most 8 GB, never more than the
+    machine can spare. Measured on the reference laptop (15.4 GB, 8 threads, run 20): 6 aircraft on the FULL Gazebo model, flying, peaked at about 900 MiB of memory
+    in use inside WSL (23 % of the 4 GB limit this rule gives), with no swap use and no out-of-memory kills; the rest of what WSL shows is reclaimable file cache.
+    So the limit is about four times the measured need. See docs/FLEET_CAPACITY.md."""
+    memory = max(3, min(int(total_gb * 0.30), 8))              # 30 % of the machine, 3 to 8 GB (measured need: about 0.9 GB for 6 aircraft)
     processors = max(2, min(logical_cpus - 2, 6))              # leave two threads for Windows
     swap = 2
     return ("[wsl2]\n" f"memory={memory}GB\n" f"processors={processors}\n" f"swap={swap}GB\n" "\n[experimental]\nautoMemoryReclaim=gradual\n\n")

@@ -372,6 +372,7 @@ def compute_live(store: Any, roles: dict[str, str]) -> dict[str, Any]:
     ready = [row for row in rows if row["state"] == "live"]
     for row in ready:      # an implemented Attack Lab experiment changes only the monitor's software copy of the GPS stream, never the aircraft
         window = row["_window"]
+        row["flight_time_s"] = round(float(window["t"][-1]), 1)       # the attack clock: PX4 GPS time since this aircraft's first armed 3D-fix sample
         window["gps_position"], window["gps_velocity"], row["_attacked"] = live_experiments.apply_to_window(
             row["aircraft_id"], window["t"], window["gps_position"], window["gps_velocity"])
     for row in ready:

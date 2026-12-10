@@ -111,7 +111,7 @@ export function QuickMissionForm({ planner, name, nameEdited, onName, disabled, 
             <option value="">Choose a mission type</option>
             {rules.types.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
           </select>
-          <small>{type?.summary ?? 'Area survey, search spiral, relief delivery, perimeter patrol, waypoint route, or waypoints then drop.'}</small></label>
+          <small>{type?.summary ?? 'Valley area survey, spiral search, relief supply delivery, border perimeter patrol, corridor waypoint route, or waypoints then drop (all simulated).'}</small></label>
 
         <section className="quick-explain" aria-label="What the aircraft will do">
           <b>WHAT THE AIRCRAFT WILL DO</b>

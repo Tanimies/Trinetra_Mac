@@ -309,7 +309,7 @@ const overlay = () => backend.mapOverlay as { routes: { uavId: string; waypoints
 
 async function planMission(title: string) {
   fireEvent.change(await screen.findByLabelText('SCENARIO TITLE'), { target: { value: title } })
-  fireEvent.click(screen.getByRole('checkbox', { name: /Custom Mission/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /Custom corridor mission/ }))
   click('SET TEST AREA')
   fireEvent.change(screen.getByLabelText(/MAX DISTANCE FROM START/), { target: { value: '1500' } })
   fireEvent.change(screen.getByLabelText(/MAX ALTITUDE/), { target: { value: '100' } })

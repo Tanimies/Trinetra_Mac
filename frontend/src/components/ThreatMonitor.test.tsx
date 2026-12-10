@@ -6,7 +6,7 @@ import { ThreatMonitor } from './ThreatMonitor'
 import { findGroundTruthKeys, sessionFreshness, threatSessionStore, type ThreatSession } from './threatSession'
 
 const apiMock = vi.hoisted(() => ({
-  researchModelInfo: vi.fn(), researchDecisions: vi.fn(), recordDecision: vi.fn(), researchLive: vi.fn(), threatResponseOptions: vi.fn(), respondToThreat: vi.fn(),
+  researchModelInfo: vi.fn(), researchDecisions: vi.fn(), recordDecision: vi.fn(), researchLive: vi.fn(), threatResponseOptions: vi.fn(), respondToThreat: vi.fn(), threatSummary: vi.fn(), continueMonitoring: vi.fn(),
 }))
 vi.mock('../services/api', () => ({ api: apiMock }))
 
@@ -121,6 +121,8 @@ describe('ThreatCard', () => {
 
 describe('ThreatMonitor', () => {
   const props = () => ({ canRecord: true, onTierTransitions: vi.fn(), onTiers: vi.fn() })
+  /** The detail strip is collapsed while everything is Clear: open it the way a person does. */
+  const openStrip = async () => fireEvent.click(await screen.findByRole('button', { name: /DETAILS AND RESPONSES/ }))
 
   it('idle: one slim "Waiting for a flight" line, no empty box and no invented data', async () => {
     const { container } = render(<ThreatMonitor {...props()}/>)
@@ -144,6 +146,8 @@ describe('ThreatMonitor', () => {
     apiMock.researchLive.mockResolvedValue(live(liveAircraft()))
     const handlers = props()
     render(<ThreatMonitor {...handlers}/>)
+    expect(screen.queryByText('No threat detected')).toBeNull()                       // collapsed while Clear
+    await openStrip()
     expect(await screen.findByText('No threat detected')).toBeTruthy()
     expect(screen.queryByText('Waiting for a flight.')).toBeNull()
     expect(screen.getAllByText(/Source: live telemetry/).length).toBeGreaterThan(0)
@@ -175,7 +179,7 @@ describe('ThreatMonitor', () => {
   it('live: collecting data, then a missing required input is named in amber', async () => {
     apiMock.researchLive.mockResolvedValue(live(liveAircraft({ state: 'warming_up', assessment: null, data_quality: null, warming_up: { seconds_collected: 4, seconds_needed: 10 } })))
     const { unmount } = render(<ThreatMonitor {...props()}/>)
-    expect(await screen.findByText(/Collecting data: 4 of 10 s/)).toBeTruthy()
+    expect((await screen.findAllByText(/Collecting data: 4 of 10 s/)).length).toBeGreaterThan(0)
     unmount()
     apiMock.researchLive.mockResolvedValue(live(liveAircraft({ state: 'inputs_missing', assessment: null, data_quality: null, missing_inputs: [
       { input: 'estimator_velocity', title: 'Estimator velocity (LOCAL_POSITION_NED)', meaning: "PX4's velocity estimate is not arriving.", detail: 'last LOCAL_POSITION_NED was 6.0 s ago', required: true }] })))
@@ -191,6 +195,7 @@ describe('ThreatMonitor', () => {
     apiMock.researchLive.mockResolvedValue(live(liveAircraft({ missing_inputs: [{ input: 'imu', title: 'IMU (HIGHRES_IMU)', meaning: 'Raw IMU samples are not arriving.', detail: 'x', required: false }] })))
     render(<ThreatMonitor {...props()}/>)
     expect(await screen.findByRole('meter')).toBeTruthy()
+    await openStrip()
     expect(screen.getByText(/Input missing \(score still computed\)/)).toBeTruthy()
   })
 
@@ -207,7 +212,7 @@ describe('ThreatMonitor', () => {
     apiMock.researchLive.mockResolvedValue(live(liveAircraft({ state: 'landed', armed: false, landed_age_s: 35, assessment_age_s: 36,
       link: { status: 'disconnected', telemetry_age_s: 20, heartbeat_age_s: 20 } })))
     render(<ThreatMonitor {...props()}/>)
-    expect(await screen.findByText('LANDED')).toBeTruthy()
+    expect((await screen.findAllByText('LANDED')).length).toBeGreaterThan(0)
     expect(screen.queryByText('STALE')).toBeNull()
     expect(screen.getByText(/Landed 35 s ago \(the link has since dropped\)\. The last assessment \(Low, score 3\) is 36 s old and is not updating\./)).toBeTruthy()
     expect(screen.queryByText(/Link lost/)).toBeNull()
@@ -245,7 +250,7 @@ describe('ThreatMonitor', () => {
     const handlers = props()
     apiMock.researchLive.mockResolvedValue(live(liveAircraft()))
     render(<ThreatMonitor {...handlers}/>)
-    await screen.findByText('No threat detected')
+    await screen.findByRole('meter')
     apiMock.researchLive.mockResolvedValue(live(liveAircraft({ assessment: { ...assessment('High', 70), source: 'live_telemetry', computed_at: 'later' } })))
     await waitFor(() => expect(handlers.onTierTransitions).toHaveBeenCalledTimes(1), { timeout: 3000 })
     await new Promise(resolve => setTimeout(resolve, 1300))
@@ -408,5 +413,103 @@ describe('ThreatMonitor real responses (simulator only)', () => {
     expect(sound.checked).toBe(false)
     expect(localStorage.getItem('trinetra.threatSound')).toBe('off')
     localStorage.removeItem('trinetra.threatSound')
+  })
+})
+
+
+// ---------------------------------------------------------------------------------------------------- the full-width section of Mission Control
+describe('ThreatMonitor as the one GPS threat section of Mission Control', () => {
+  const summary = (over: Record<string, unknown> = {}) => ({ deployment_id: 'dep-1', level: 'clear', headline: 'Clear', probability: 0, aircraft_id: 'px4-1', tier: 'Low', threat_active: false, suggestion: null, acknowledged: null, raised_again: false,
+    acknowledgements: [], thresholds: { watch: 0.3, act: 0.6, confirmed: 0.85 }, explanation: { clear: 'Below 30%: nothing is suggested. All actions stay available.', watch: 'w', suspected: 's', confirmed: 'c' }, probability_series: [], story: [], monitor_ready: true, note: '', ...over })
+  const section = { canRecord: true, onTierTransitions: vi.fn(), onTiers: vi.fn(), deploymentId: 'dep-1' }
+  const fleet = [1, 2, 3, 4, 5].map(index => ({ id: `px4-${index}`, role: index === 1 ? 'primary' : index < 4 ? 'decoy' : 'standby' }))
+  const flyingThree = () => live(liveAircraft(), liveAircraft({ aircraft_id: 'px4-2', role: 'decoy' }), liveAircraft({ aircraft_id: 'px4-3', role: 'decoy' }))
+
+  it('Clear: ONE section with the headline, three figures and one sentence on the top line, a card per aircraft (the ones on the ground too), and the detail strip collapsed', async () => {
+    apiMock.threatSummary.mockResolvedValue(summary())
+    apiMock.researchLive.mockResolvedValue(flyingThree())
+    const { container } = render(<ThreatMonitor {...section} fleet={fleet}/>)
+    const panel = await screen.findByRole('region', { name: 'GPS threat assessment' })
+    await waitFor(() => expect(within(panel).getByText('Clear', { selector: '.mc-threat-headline' })).toBeTruthy())
+    expect(container.querySelectorAll('[aria-label="GPS threat assessment"]')).toHaveLength(1)           // never two threat headlines
+    expect(panel.getAttribute('data-mc-panel')).toBe('threat')
+    expect(panel.classList.contains('band')).toBe(false)
+    expect(Array.from(panel.querySelectorAll('.mc-threat-stat')).map(item => item.textContent)).toEqual(['PROBABILITY0 %', 'AIRCRAFTpx4-1', 'TIERLow'])
+    expect(within(panel).getByText('Below 30%: nothing is suggested. All actions stay available.')).toBeTruthy()
+    expect(within(panel).getByRole('checkbox', { name: 'Alert sound' })).toBeTruthy()
+    const cards = await within(panel).findAllByRole('listitem')
+    expect(cards).toHaveLength(5)
+    expect(cards.map(item => item.querySelector('b')?.textContent)).toEqual(['px4-1', 'px4-2', 'px4-3', 'px4-4', 'px4-5'])
+    expect(within(cards[3]).getByText('ON GROUND')).toBeTruthy()
+    expect(within(panel).getAllByText('CLEAR')).toHaveLength(3)
+    expect(within(panel).getByRole('button', { name: /DETAILS AND RESPONSES · px4-1/ }).getAttribute('aria-expanded')).toBe('false')
+    expect(panel.querySelector('.threat-wide')).toBeNull()
+  })
+
+  it('a card selects its aircraft; the strip follows the selection and says which aircraft is the affected one', async () => {
+    apiMock.threatSummary.mockResolvedValue(summary({ level: 'confirmed', headline: 'Confirmed', probability: 0.99, tier: 'Critical', threat_active: true }))
+    apiMock.researchLive.mockResolvedValue(live(liveAircraft({ assessment: { ...assessment('High', 70), source: 'live_telemetry', computed_at: 'x' } }), liveAircraft({ aircraft_id: 'px4-2', role: 'decoy' })))
+    const onSelect = vi.fn()
+    const { rerender } = render(<ThreatMonitor {...section} fleet={fleet} selectedId="px4-1" onSelect={onSelect}/>)
+    const affected = await screen.findByRole('button', { name: /Select aircraft px4-1, threat/ })
+    expect(affected.classList.contains('affected')).toBe(true)
+    expect(document.querySelector('.threat-wide')?.getAttribute('aria-label')).toBe('Threat assessment px4-1')    // open while a threat is active
+    fireEvent.click(screen.getByRole('button', { name: /Select aircraft px4-2/ }))
+    expect(onSelect).toHaveBeenCalledWith('px4-2')
+    rerender(<ThreatMonitor {...section} fleet={fleet} selectedId="px4-2" onSelect={onSelect}/>)
+    await waitFor(() => expect(document.querySelector('.threat-wide')?.getAttribute('aria-label')).toBe('Threat assessment px4-2'))
+    expect(screen.getByText(/The affected aircraft is px4-1\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW px4-1' }))
+    expect(onSelect).toHaveBeenLastCalledWith('px4-1')
+  })
+
+  it('Confirmed: the red section holds the suggested action in the strip, nothing is sent until a button is pressed, and the attack story and response log are collapsed until asked for', async () => {
+    const onReassign = vi.fn()
+    apiMock.threatSummary.mockResolvedValue(summary({ level: 'confirmed', headline: 'Confirmed', probability: 0.998, tier: 'Critical', threat_active: true, story: [{ at: '2026-11-19T10:00:00Z', kind: 'level_confirmed', text: 'The probability rose to 100%.', aircraft_id: 'px4-1' }],
+      suggestion: { action: 'reassign', label: 'Reassign the task to px4-2', taker: 'px4-2', reason: 'On px4-1 the monitor sees: the filter innovation is 1523 times its nominal level.' } }))
+    apiMock.researchLive.mockResolvedValue(live(liveAircraft({ assessment: { ...assessment('Critical', 95), source: 'live_telemetry', computed_at: 'x' } })))
+    apiMock.continueMonitoring.mockResolvedValue({ message: 'ok' })
+    apiMock.researchDecisions.mockResolvedValue([
+      { id: 'd1', username: 'op', aircraft_id: 'px4-1', action: 'response_hold', handover_candidate: null, source: 'live_telemetry', source_name: 'refused: The aircraft is landing at its current position.', tier: 'High', threat_score: 70, created_at: new Date().toISOString(), executed: false }])
+    render(<ThreatMonitor {...section} fleet={fleet} onReassign={onReassign}/>)
+    const panel = await screen.findByRole('region', { name: 'GPS threat assessment' })
+    await waitFor(() => expect(within(panel).getByText('Confirmed', { selector: '.mc-threat-headline' })).toBeTruthy())
+    expect(panel.classList.contains('band')).toBe(true)
+    expect(panel.classList.contains('has-critical')).toBe(true)
+    const suggestion = await within(panel).findByRole('group', { name: 'Suggested action' })
+    expect(suggestion.closest('.threat-wide')).toBeTruthy()                           // in the middle column of the detail strip
+    expect(suggestion.textContent).toMatch(/Only a suggestion: nothing is pressed for you\./)
+    expect(onReassign).not.toHaveBeenCalled()
+    expect(apiMock.continueMonitoring).not.toHaveBeenCalled()
+    fireEvent.click(within(suggestion).getByRole('button', { name: 'REASSIGN THE TASK TO PX4-2' }))
+    expect(onReassign).toHaveBeenCalledWith('px4-1', 'px4-2')
+    fireEvent.click(within(suggestion).getByRole('button', { name: 'KEEP MONITORING' }))
+    await waitFor(() => expect(apiMock.continueMonitoring).toHaveBeenCalledWith('px4-1', 'dep-1'))
+    const toggle = within(panel).getByRole('button', { name: /ATTACK STORY · 1 EVENT/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(within(panel).queryByRole('list', { name: 'Attack story' })).toBeNull()
+    fireEvent.click(toggle)
+    expect(within(panel).getByRole('list', { name: 'Attack story' })).toBeTruthy()
+    const log = within(panel).getByRole('list', { name: 'Response log' })
+    expect(log.textContent).toMatch(/op: hold.*refused · The aircraft is landing at its current position\./)        // who, what, accepted or refused, with the real reason
+  })
+
+  it('the alerts summary sits on the top line and its whole list opens as a row under it', async () => {
+    apiMock.threatSummary.mockResolvedValue(summary())
+    const onAck = vi.fn()
+    const alerts = [{ id: 'a', severity: 'warning' as const, source: 'px4-1', message: 'px4-1 battery 18%.' }]
+    render(<ThreatMonitor {...section} alerts={alerts} acknowledgedAlerts={new Set()} onAcknowledgeAlert={onAck}/>)
+    const panel = await screen.findByRole('region', { name: 'GPS threat assessment' })
+    expect(within(panel).getByRole('region', { name: 'Alerts' }).closest('.mc-threat-top')).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('button', { name: 'SHOW ALL 1' }))
+    fireEvent.click(within(panel).getByRole('button', { name: /ACKNOWLEDGE \(this browser\)/ }))
+    expect(onAck).toHaveBeenCalledWith('a')
+  })
+
+  it('without a deployment it says so in one line and has no card', async () => {
+    apiMock.researchLive.mockResolvedValue(live())
+    render(<ThreatMonitor canRecord onTierTransitions={vi.fn()} onTiers={vi.fn()} deploymentId={null}/>)
+    expect(await screen.findByText('Deploy a mission to start the GPS threat monitor.')).toBeTruthy()
+    expect(apiMock.threatSummary).not.toHaveBeenCalled()
   })
 })

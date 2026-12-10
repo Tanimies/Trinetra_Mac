@@ -22,7 +22,7 @@ vi.mock('cesium', () => ({
   EllipsoidTerrainProvider: class {},
   ScreenSpaceEventHandler: class { setInputAction = vi.fn(); destroy = vi.fn() },
   ScreenSpaceEventType: { LEFT_CLICK: 0 },
-  Cartesian3: { fromDegrees: vi.fn(() => ({})) },
+  Cartesian3: { fromDegrees: vi.fn(() => ({})), clone: vi.fn((value: object) => ({ ...value })) },
   TileMapServiceImageryProvider: { fromUrl: (url: string) => cesium.offline(url) },
   ArcGisMapServerImageryProvider: { fromUrl: (url: string) => cesium.arcgis(url) },
   buildModuleUrl: vi.fn((path: string) => path),
@@ -99,7 +99,7 @@ describe('CesiumLiveMap render safety', () => {
     size = { width: 800, height: 600 }
     const view = render(<CesiumLiveMap vehicles={[]} selected={null} onSelect={() => undefined}/>)
     await waitFor(() => expect(cesium.created).toHaveLength(1))
-    view.rerender(<CesiumLiveMap vehicles={[]} selected="px4-1" onSelect={() => undefined} basemap="street" follow fitSignal={1}/>)
+    view.rerender(<CesiumLiveMap vehicles={[]} selected="px4-1" onSelect={() => undefined} basemap="street" followId="px4-1" fitSignal={1}/>)
     view.rerender(<CesiumLiveMap vehicles={[]} selected="px4-2" onSelect={() => undefined} layers={{ routes: false, geofence: false, trails: false, labels: false }}/>)
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(cesium.created).toHaveLength(1)

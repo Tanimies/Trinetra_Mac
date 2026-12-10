@@ -182,6 +182,18 @@ class RunOwnerRecord(Base):
     user_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
 
+class OperatorStateRecord(Base):
+    """What the operator decided during a flight and would lose on a backend restart: role changes, acknowledgements (with their reminder threshold), the attack story and the
+    route an aircraft is really flying after a reassign. One row per item: kind "roles" (key ""), "ack" (key = aircraft), "story" (key "", appended), "flown" (key = aircraft)."""
+    __tablename__ = "operator_state"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    deployment_id: Mapped[str] = mapped_column(String(64), index=True)
+    kind: Mapped[str] = mapped_column(String(16), index=True)
+    key: Mapped[str] = mapped_column(String(64), default="")
+    data_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow_naive)
+
+
 class ExperimentOwnerRecord(Base):
     __tablename__ = "experiment_owners"
     experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id"), primary_key=True)
@@ -451,6 +463,36 @@ def add_audit_event(
             reason=reason, request_id=request_id, metadata_json=json.dumps(event_metadata, sort_keys=True),
         ))
         session.commit()
+
+
+STORY_KEEP = 300
+
+
+def operator_state_put(deployment_id: str, kind: str, key: str, data: dict, *, replace: bool) -> None:
+    """Store one item. `replace` keeps a single row per (deployment, kind, key); the story is appended and trimmed to the newest STORY_KEEP rows per deployment."""
+    with SessionLocal() as session:
+        begin_write_transaction(session)
+        if replace:
+            session.execute(delete(OperatorStateRecord).where(OperatorStateRecord.deployment_id == deployment_id, OperatorStateRecord.kind == kind, OperatorStateRecord.key == key))
+        session.add(OperatorStateRecord(deployment_id=deployment_id, kind=kind, key=key, data_json=json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)))
+        if kind == "story":
+            newest = select(OperatorStateRecord.id).where(OperatorStateRecord.deployment_id == deployment_id, OperatorStateRecord.kind == "story").order_by(OperatorStateRecord.id.desc()).limit(STORY_KEEP)
+            session.execute(delete(OperatorStateRecord).where(OperatorStateRecord.deployment_id == deployment_id, OperatorStateRecord.kind == "story", OperatorStateRecord.id.not_in(newest)))
+        session.commit()
+
+
+def operator_state_delete(deployment_id: str, kind: str, key: str) -> None:
+    with SessionLocal() as session:
+        begin_write_transaction(session)
+        session.execute(delete(OperatorStateRecord).where(OperatorStateRecord.deployment_id == deployment_id, OperatorStateRecord.kind == kind, OperatorStateRecord.key == key))
+        session.commit()
+
+
+def operator_state_load() -> list[dict]:
+    """Every stored item, oldest first: {deployment_id, kind, key, data}."""
+    with SessionLocal() as session:
+        rows = session.scalars(select(OperatorStateRecord).order_by(OperatorStateRecord.id)).all()
+        return [{"deployment_id": row.deployment_id, "kind": row.kind, "key": row.key, "data": json.loads(row.data_json)} for row in rows]
 
 
 def add_run_owner(run_id: str, operator_id: str) -> None:
@@ -1547,6 +1589,14 @@ def deployment_mission_executions(deployment_id: str) -> list[dict]:
         for row in rows:
             newest.setdefault(row.aircraft_id, row)
         return [_execution_view(row) for row in sorted(newest.values(), key=lambda item: item.aircraft_id)]
+
+
+def active_mission_executions() -> list[dict]:
+    """Every run that has not finished, newest first."""
+    with SessionLocal() as session:
+        rows = session.scalars(select(MissionExecutionRecord).where(MissionExecutionRecord.finished_at.is_(None))
+                               .order_by(MissionExecutionRecord.created_at.desc())).all()
+        return [_execution_view(row) for row in rows]
 
 
 def active_mission_execution(aircraft_id: str) -> dict | None:

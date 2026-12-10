@@ -16,7 +16,7 @@ vi.mock('../services/api', () => ({
   },
 }))
 
-type MapProps = { basemap?: string; vehicles: Array<{ id: string }>; selected: string | null; onSelect: (id: string) => void; overlay?: { areaOutline: unknown[]; routes: Array<{ uavId: string; color: string; geofence: { radius_m: number } | null; dropPoints: unknown[]; role: string | null; outbound: unknown[]; returnPath: unknown[] }> }; layers?: Record<string, boolean>; follow?: boolean }
+type MapProps = { basemap?: string; followId?: string | null; vehicles: Array<{ id: string }>; selected: string | null; onSelect: (id: string) => void; overlay?: { areaOutline: unknown[]; routes: Array<{ uavId: string; color: string; geofence: { radius_m: number } | null; dropPoints: unknown[]; role: string | null; outbound: unknown[]; returnPath: unknown[] }> }; layers?: Record<string, boolean>; follow?: boolean }
 const mapProps = vi.hoisted(() => ({ last: null as unknown, renders: 0 }))
 
 vi.mock('./CesiumLiveMap', () => ({
@@ -143,13 +143,13 @@ describe('Mission Control live dashboard', () => {
     render(<Px4MissionControl />)
     const first = await screen.findByRole('button', { name: 'Select aircraft px4-1' })
     expect(within(first).getByText('80 %')).toBeTruthy()                                   // the compact card: name, role, state, link, battery, altitude
-    fireEvent.click(screen.getByRole('button', { name: 'Show details of px4-1' }))          // everything else opens on click
-    expect(screen.getByText(/Gazebo x500_0/)).toBeTruthy()
+    expect(screen.getByText(/Gazebo x500_0/)).toBeTruthy()                                  // everything else is in the details of the selected aircraft, below the cards
     const drawer = screen.getByRole('region', { name: 'Details for px4-1' })
     expect(within(drawer).getByText('fix 3 · 12 sats')).toBeTruthy()
     expect(within(drawer).getByText('91°')).toBeTruthy()
     expect(within(drawer).getByText('12.97170, 77.59460')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show details of px4-2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select aircraft px4-2' }))
+    expect(screen.queryByRole('region', { name: 'Details for px4-1' })).toBeNull()          // one set of details: the selected aircraft's
     const second = screen.getByRole('region', { name: 'Details for px4-2' })
     expect(within(second).getAllByText('no data').length).toBeGreaterThanOrEqual(3)
     expect(within(second).getAllByText('not planned').length).toBeGreaterThanOrEqual(1)
@@ -165,8 +165,11 @@ describe('Mission Control live dashboard', () => {
     expect(within(first).getByText('STALE')).toBeTruthy()
     expect(within(screen.getByRole('button', { name: 'Select aircraft px4-2' })).getByText('STALE')).toBeTruthy()
     const alerts = screen.getByRole('region', { name: 'Alerts' })
-    expect(within(alerts).getByText(/px4-1 telemetry is 12\.0 s old/)).toBeTruthy()
-    expect(within(alerts).getByText(/px4-2 link stale/)).toBeTruthy()
+    expect(within(alerts).getByText('2', { selector: '.count-tag' })).toBeTruthy()             // the summary: how many, and the most severe one in full
+    expect(within(alerts).queryByRole('list')).toBeNull()                                       // the list is not squeezed in: it opens on request
+    fireEvent.click(within(alerts).getByRole('button', { name: 'SHOW ALL 2' }))
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText(/px4-1 telemetry is 12\.0 s old/)).toBeTruthy()
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText(/px4-2 link stale/)).toBeTruthy()
   })
 
   it('builds the map overlay from the deployed schema-2 plan with role colours, drop point and geofence', async () => {
@@ -190,7 +193,7 @@ describe('Mission Control live dashboard', () => {
     // the stages are real now: the simulation controls sit in the same panel
     await waitFor(() => expect((within(status).getByRole('button', { name: /START IN SIMULATION/ }) as HTMLButtonElement).disabled).toBe(false))
     expect((within(status).getByRole('button', { name: /ABORT \(RETURN TO LAUNCH\)/ }) as HTMLButtonElement).disabled).toBe(true)
-    expect(within(status).getAllByText(/waypoints · 1\.50 km · about 8\.0 min/)).toHaveLength(2)   // each planned aircraft with its route summary
+    expect(within(screen.getByRole('region', { name: 'Details for px4-1' })).getByText(/waypoints · 1\.50 km · about 8\.0 min/)).toBeTruthy()   // the route of the selected aircraft is in its details
     expect(screen.getByText(/not executing on PX4/)).toBeTruthy()
     expect(screen.getByText('Coastal relief')).toBeTruthy()
   })
@@ -207,9 +210,10 @@ describe('Mission Control live dashboard', () => {
     expect(items.map(item => item.className)).toEqual(['tone-ok', 'tone-warn', 'tone-critical', 'tone-none'])
     expect(within(items[3]).getByRole('img').getAttribute('aria-label')).toBe('px4-4 battery no data')
     const alerts = screen.getByRole('region', { name: 'Alerts' })
-    expect(within(alerts).getByText('px4-3 battery 10%.')).toBeTruthy()
-    expect(within(alerts).getByText('px4-2 battery 30%.')).toBeTruthy()
-    expect(within(alerts).queryByText(/px4-1 battery/)).toBeNull()
+    fireEvent.click(within(alerts).getByRole('button', { name: /SHOW ALL/ }))
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText('px4-3 battery 10%.')).toBeTruthy()
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText('px4-2 battery 30%.')).toBeTruthy()
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).queryByText(/px4-1 battery/)).toBeNull()
   })
 
   it('keeps TRINETRA id, PX4 system id and Gazebo model aligned for two aircraft', async () => {
@@ -220,7 +224,7 @@ describe('Mission Control live dashboard', () => {
     const table = await screen.findByRole('table', { name: 'Gazebo pose per aircraft' })
     await waitFor(() => expect(within(table).getAllByRole('row')[2].textContent).toMatch(/px4-2x500_1yes0\.00, 2\.00, 0\.50/))
     expect(within(table).getAllByRole('row')[1].textContent).toMatch(/px4-1x500_0nono data/)
-    fireEvent.click(screen.getByRole('button', { name: 'Show details of px4-2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select aircraft px4-2' }))
     expect(within(screen.getByRole('region', { name: 'Details for px4-2' })).getByText(/Gazebo x500_1/)).toBeTruthy()
     expect(screen.getByText(/native Gazebo window runs separately/i)).toBeTruthy()
     expect(screen.getByText(/Reserved for a future embedded view/)).toBeTruthy()
@@ -238,8 +242,18 @@ describe('Mission Control live dashboard', () => {
     expect(screen.getByTestId('gazebo-selected-model').textContent).toBe('x500_1')
     fireEvent.click(screen.getByRole('button', { name: 'Select aircraft px4-1' }))
     expect(screen.getByTestId('map-selected').textContent).toBe('px4-1')
-    fireEvent.click(screen.getByRole('button', { name: /FOLLOW px4-1/ }))
-    expect(lastMap().follow).toBe(true)
+    expect(screen.getByRole('button', { name: /Follow is off/ })).toBeTruthy()                 // following starts only when the person asks for it
+    expect(lastMap().followId).toBeNull()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Follow target' }), { target: { value: 'px4-2' } })      // an aircraft that is not the selected one
+    expect(lastMap().followId).toBe('px4-2')
+    expect(screen.getByRole('button', { name: /Following px4-2/ }).textContent).toMatch(/FOLLOW px4-2/)
+    fireEvent.click(screen.getByRole('button', { name: /Following px4-2/ }))                    // the toggle stops it
+    expect(lastMap().followId).toBeNull()
+    expect(screen.getByRole('button', { name: /Follow is off/ }).textContent).toMatch(/FOLLOW OFF/)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Follow target' }), { target: { value: 'selected' } })    // "Selected aircraft" follows the card that is selected
+    expect(lastMap().followId).toBe('px4-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Select aircraft px4-2' }))
+    expect(lastMap().followId).toBe('px4-2')
     fireEvent.click(screen.getByRole('checkbox', { name: 'Routes' }))
     expect(lastMap().layers).toMatchObject({ routes: false, geofence: true, trails: true, labels: true })
     expect(screen.getByRole('list', { name: 'Legend' })).toBeTruthy()
@@ -251,45 +265,47 @@ describe('Mission Control live dashboard', () => {
     apiMock.fleetStatus.mockResolvedValue({ capacity: 5, verified_count: 0, instances: [], manager_error: 'WSL fleet manager could not complete', bridges: { telemetry: { status: 'not_running' }, pose: { status: 'running' } } } as never)
     render(<Px4MissionControl />)
     const alerts = await screen.findByRole('region', { name: 'Alerts' })
+    fireEvent.click(await within(alerts).findByRole('button', { name: /SHOW ALL/ }))
     // The startup alert is explained in plain words: what it is, the reported reason, and that it is not a live reading.
-    await waitFor(() => expect(within(alerts).getByText(/Fleet startup degraded: when the backend started.*Reported reason: bridges not verified.*not the current state/)).toBeTruthy())
-    expect(within(alerts).getByText(/PX4 receiver is unavailable/)).toBeTruthy()
-    expect(within(alerts).getByText(/WSL fleet manager: WSL fleet manager could not complete/)).toBeTruthy()
-    expect(within(alerts).getByText(/PX4 telemetry bridge is not running/)).toBeTruthy()
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText(/Fleet startup degraded: when the backend started.*Reported reason: bridges not verified.*not the current state/)).toBeTruthy())
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText(/PX4 receiver is unavailable/)).toBeTruthy()
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText(/WSL fleet manager: WSL fleet manager could not complete/)).toBeTruthy()
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getByText(/PX4 telemetry bridge is not running/)).toBeTruthy()
     const log = screen.getByRole('region', { name: 'Flight log' })
     expect(log.textContent).toMatch(/SESSION LOG/)
     expect(within(log).getByText(/Deployment deployment-0 loaded into Mission Control/)).toBeTruthy()
     expect(within(log).getByText(/px4-1 telemetry appeared: connected/)).toBeTruthy()
-    const before = within(alerts).getAllByRole('button', { name: /ACKNOWLEDGE/ }).length
-    fireEvent.click(within(alerts).getAllByRole('button', { name: /ACKNOWLEDGE/ })[0])
-    expect(within(alerts).getAllByRole('button', { name: /ACKNOWLEDGE/ }).length).toBe(before - 1)
+    const before = within(screen.getByRole('list', { name: 'All alerts' })).getAllByRole('button', { name: /ACKNOWLEDGE/ }).length
+    fireEvent.click(within(screen.getByRole('list', { name: 'All alerts' })).getAllByRole('button', { name: /ACKNOWLEDGE/ })[0])
+    expect(within(screen.getByRole('list', { name: 'All alerts' })).getAllByRole('button', { name: /ACKNOWLEDGE/ }).length).toBe(before - 1)
     act(() => socket.onmessage?.({ data: JSON.stringify(snapshot([vehicle(1, { status: 'stale', telemetry_age_seconds: 30 })])) } as MessageEvent))
     await waitFor(() => expect(within(screen.getByRole('region', { name: 'Flight log' })).getByText('px4-1 link connected → stale.')).toBeTruthy())
   })
 
   describe('layout', () => {
-    let css = ''
+    const styles: Record<string, string> = {}
     beforeAll(async () => {
-      // Read the stylesheet source directly: vitest does not process imported CSS, so the rules are asserted on their text.
+      // Read the stylesheet sources directly: vitest does not process imported CSS, so the rules are asserted on their text.
       const fs: { readFileSync: (path: string, encoding: string) => string } = await import(/* @vite-ignore */ ['node', 'fs'].join(':'))
-      css = fs.readFileSync('src/components/mission-control-dashboard.css', 'utf8') // tests run from the frontend directory
+      for (const name of ['mission-control-layout', 'mission-control-dashboard', 'mission-control-redesign', 'px4-mission-control']) styles[name] = fs.readFileSync(`src/components/${name}.css`, 'utf8') // tests run from the frontend directory
     })
-    const rule = (selector: string) => css.split(/\r?\n/).find(line => line.startsWith(selector)) ?? ''
+    const layout = () => styles['mission-control-layout']
+    const everything = () => Object.values(styles).join('\n')
 
-    it('puts the GPS threat assessment first, then the aircraft rail, the map and the controls, then the detector details and one tabbed diagnostics area', async () => {
+    it('puts the panels in the order of the rows: header, the one full-width GPS threat section, the map and the Deployed mission panel, the aircraft and Keep control, the diagnostics', async () => {
       render(<Px4MissionControl />)
       await screen.findByTestId('cesium-live-map')
       const dashboard = screen.getByRole('region', { name: 'Live PX4 mission control' })
-      const labels = (node: Element) => Array.from(node.children).map(child => child.getAttribute('aria-label'))
-      const order = Array.from(dashboard.children).map(child => child.getAttribute('aria-label') || child.className)
-      expect(order.indexOf('GPS threat assessment')).toBeGreaterThanOrEqual(0)
-      expect(order.indexOf('GPS threat assessment')).toBeLessThan(order.indexOf('mc-main'))        // the threat assessment is above the map
-      const main = dashboard.querySelector('.mc-main') as HTMLElement
-      expect(labels(main.querySelector('.mc-rail-left') as HTMLElement)).toEqual(['Active aircraft'])
-      expect(labels(main.querySelector('.mc-rail-right') as HTMLElement)).toEqual(['Mission status', 'More actions', 'Alerts'])      // the selected aircraft's controls are one separate panel
+      const panels = Array.from(dashboard.children).map(child => child.getAttribute('data-mc-panel')).filter(Boolean)
+      expect(panels).toEqual(['header', 'threat', 'map', 'deployed-mission', 'aircraft', 'keep-control', 'diagnostics'])
+      expect(screen.getByRole('region', { name: 'GPS threat assessment' }).getAttribute('data-mc-panel')).toBe('threat')
+      for (const name of ['Mission map', 'Mission status', 'Active aircraft', 'More actions', 'Diagnostics']) expect(screen.getByRole('region', { name }).parentElement).toBe(dashboard)   // every panel is a direct grid item
+      // the map lives inside its own container, below its toolbar, inside its panel
       const mapPanel = screen.getByRole('region', { name: 'Mission map' })
-      expect(main.contains(mapPanel) && mapPanel.contains(screen.getByTestId('cesium-live-map'))).toBe(true)
-      expect(order.indexOf('mc-main')).toBeLessThan(order.indexOf('Diagnostics'))
+      const frame = mapPanel.querySelector('.mc-map-frame') as HTMLElement
+      expect(frame.contains(screen.getByTestId('cesium-live-map'))).toBe(true)
+      expect(mapPanel.querySelector('.mc-map-toolbar')).toBeTruthy()
+      expect(mapPanel.querySelector('.mc-map-toolbar')!.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Flight log', 'Pose verification', 'System status', 'Batteries'])
       expect(screen.getByRole('tab', { name: 'Flight log' }).getAttribute('aria-selected')).toBe('true')       // only one diagnostic is open at a time
       expect(screen.queryByRole('region', { name: 'Battery status' })).toBeNull()
@@ -298,28 +314,42 @@ describe('Mission Control live dashboard', () => {
       expect(screen.queryByRole('region', { name: 'Flight log' })).toBeNull()
     })
 
-    it('defines grid areas and a bounded map height instead of a content-driven one', () => {
-      const main = rule('.mc-main{')
-      expect(main).toContain('grid-template-areas:"left map right"')
-      expect(main).toMatch(/height:calc\(var\(--mc-map-h\)/)
-      expect(css).toMatch(/--mc-map-h:clamp\(420px,\s*60vh,\s*720px\)/)
-      expect(rule('.mc-map-panel{')).toContain('grid-area:map')
-      // the map is the one thing made larger: a landscape canvas of at least 620 px (never a thin strip), slimmer rails give it width
-      expect(rule('.mc-map-panel .cesium-live-map{')).toMatch(/flex:1 1 0;height:auto;min-height:620px;max-height:720px/)
-      expect(main).toContain('grid-template-columns:minmax(240px,270px) minmax(0,1fr) minmax(240px,270px)')
-      expect(rule('.mc-rail{')).toContain('min-height:0')
-      expect(rule('.mc-rail>.panel{')).toMatch(/flex:1 1 auto.*overflow:auto/)
-      expect(rule('.mc-lower{')).toContain('repeat(2,minmax(0,1fr))')
-      expect(css).not.toMatch(/\.mc-map-panel \.cesium-live-map\{height:max\(60vh,460px\)\}/)
+    it('has ONE grid for the whole page: twelve columns, one gap, panels that say how many columns they span, and no named grid areas anywhere (they caused the overlap)', () => {
+      expect(layout()).toMatch(/\.mc-dashboard \{[^}]*--mc-gap: 16px;[^}]*display: grid; grid-template-columns: repeat\(12, minmax\(0, 1fr\)\); gap: var\(--mc-gap\); align-items: stretch/)
+      expect(layout()).toMatch(/\.mc-dashboard > \* \{ grid-column: 1 \/ -1;/)                                                   // anything unexpected takes a whole row, never a stray cell
+      expect(layout()).toContain('.mc-dashboard > .mc-map-panel, .mc-dashboard > .mc-aircraft { grid-column: span 9; }')
+      expect(layout()).toContain('.mc-dashboard > .mc-exec, .mc-dashboard > .mc-operator { grid-column: span 3; }')            // the threat section takes the whole row (the default of every panel)
+      // the old three-column layout (named areas, rails, a content-driven row height) is gone from every Mission Control stylesheet, not overridden
+      expect(everything()).not.toMatch(/grid-template-areas|grid-area/)
+      expect(everything()).not.toMatch(/\.mc-main|\.mc-rail|\.mc-lower|--mc-chrome/)
     })
 
-    it('stacks to one column below 1100px in the requested order', () => {
-      const media = css.split(/\r?\n/).find(line => line.startsWith('@media(max-width:1100px)')) ?? ''
-      expect(media).toContain('.mc-rail{display:contents}')
-      const orders = ['Active aircraft', 'Alerts', 'Mission status', 'System status'].map(label => Number(media.split(`aria-label="${label}"]{order:`)[1]?.[0]))
-      expect(orders).toEqual([2, 3, 4, 5])
-      expect(media).toContain('.mc-map-panel{order:1')
-      expect(media).toContain('.mc-lower{grid-template-columns:minmax(0,1fr)}')
+    it('never leaves a blank strip: an empty location strip is hidden, and the threat section is one full-width panel with a card per aircraft that share the row equally', () => {
+      expect(layout()).toContain('.mc-location:not(:has(.sim-location > *)) { display: none; }')                                   // the notice renders an empty wrapper while a flight is running
+      expect(layout()).toMatch(/\.mc-tcards \{ display: grid; grid-template-columns: repeat\(var\(--cols, 5\), minmax\(0, 1fr\)\);/)
+      expect(layout()).toMatch(/\.threat-strip-body \{ display: grid; grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\) minmax\(0, 1\.25fr\);/)    // evidence | recommendation | responses
+      expect(layout()).not.toMatch(/mc-threat-col|mc-tcol/)                                                                    // no threat column beside the map
+    })
+
+    it('gives the map its own sized, clipped, relatively positioned container (about 58 % of the window, never under 420 px) and keeps the Deployed mission content inside its panel', () => {
+      expect(layout()).toMatch(/--mc-map-h: clamp\(420px, 58vh, 760px\)/)
+      expect(layout()).toContain('.mc-map-panel { position: relative; display: flex; flex-direction: column; overflow: hidden; }')
+      expect(layout()).toMatch(/\.mc-map-frame \{ position: relative; flex: none; height: var\(--mc-map-h\); overflow: hidden;/)
+      expect(layout()).toContain('.mc-map-frame .cesium-live-map { position: absolute; inset: 0; height: auto; min-height: 0; max-height: none; }')
+      expect(everything()).not.toMatch(/min-height:\s*620px/)
+      expect(layout()).toContain('.mc-scroll-host { position: relative; flex: 1 1 auto; min-height: 220px; }')
+      expect(layout()).toMatch(/\.mc-scroll \{\s*position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto;/)            // a scroll area of its own, with a visible scrollbar
+      expect(layout()).toMatch(/scrollbar-width: thin; scrollbar-color: #4a6a82 #0a1623/)
+    })
+
+    it('stacks the map and the Deployed mission panel from 1279 px down (the other rows keep two columns, 2 : 1) and goes to one column under 900 px', () => {
+      const wide = layout().slice(layout().indexOf('@media (max-width: 1279px)'), layout().indexOf('@media (max-width: 899px)'))
+      expect(wide).toContain('.mc-dashboard > .mc-aircraft { grid-column: span 8; }')
+      expect(wide).toContain('.mc-dashboard > .mc-operator { grid-column: span 4; }')
+      expect(wide).toContain('.mc-dashboard > .mc-map-panel, .mc-dashboard > .mc-exec { grid-column: 1 / -1; }')
+      expect(wide).toMatch(/\.mc-scroll \{ position: static; overflow: visible;/)                                            // stacked: the panel takes the height its content needs
+      const narrow = layout().slice(layout().indexOf('@media (max-width: 899px)'))
+      expect(narrow).toContain('.mc-dashboard > .mc-aircraft, .mc-dashboard > .mc-operator { grid-column: 1 / -1; }')
     })
   })
 
@@ -614,14 +644,14 @@ describe('Mission Control mission switching', () => {
     await waitFor(() => expect(screen.getByLabelText('Mission header').textContent).toContain('Ridge survey'))
   })
 
-  it('Restart at mission start (Deployed mission panel) restarts at the deployment shown, in any state, after a confirmation that states the effect', async () => {
+  it('Restart at mission start (Keep control) restarts at the deployment shown, in any state, after a confirmation that states the effect', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     apiMock.latestMissionDeployment.mockResolvedValue({ ...firstDeployment() })
     apiMock.missionDeployments.mockResolvedValue({ deployment: firstDeployment(), execution: null, execution_deployment: null } as never)
     apiMock.startRestart.mockResolvedValue(job({ purpose: 'restart', deployment_id: 'deployment-first', reason: 'simulation restarted' }) as never)
     apiMock.restartJob.mockResolvedValue(job({ purpose: 'restart', deployment_id: 'deployment-first', ...done }) as never)
     render(<Px4MissionControl/>)
-    const button = await screen.findByRole('button', { name: /^RESTART AT MISSION START$/ }) as HTMLButtonElement
+    const button = await screen.findByRole('button', { name: 'Restart at mission start' }) as HTMLButtonElement
     await waitFor(() => expect(button.disabled).toBe(false))
     fireEvent.click(button)
     const dialog = await screen.findByRole('dialog', { name: 'Confirm restart at mission start' })

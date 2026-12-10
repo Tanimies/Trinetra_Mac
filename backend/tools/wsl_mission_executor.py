@@ -816,6 +816,23 @@ def read_status(instance: int, events_after: int = -1) -> dict[str, Any]:
             "now": time.time(), "executor": "trinetra_mission_executor_v1"}
 
 
+_BATCH_PAIR = re.compile(r"(\d{1,2}):(-?\d{1,8})")
+
+
+def read_status_batch(batch: str) -> dict[str, Any]:
+    """One call, many instances: the same read-only answer as `status` for each `instance:events_after` pair (one process start instead of one per aircraft)."""
+    pairs = batch.split(",") if batch else []
+    if not 1 <= len(pairs) <= FLEET_CAPACITY:
+        raise ValueError("status-batch needs 1 to %d instance:events_after pairs" % FLEET_CAPACITY)
+    results: dict[str, Any] = {}
+    for pair in pairs:
+        match = _BATCH_PAIR.fullmatch(pair)
+        if match is None or not 0 <= int(match.group(1)) < FLEET_CAPACITY:
+            raise ValueError("each pair must look like 3:-1 with the instance inside the fleet capacity")
+        results[match.group(1)] = read_status(int(match.group(1)), int(match.group(2)))
+    return {"results": results, "now": time.time()}
+
+
 # --- identity: only the managed SITL x500 instance may be commanded ------------------------------------------------
 
 def _fleet_manager() -> Any:
@@ -1291,10 +1308,11 @@ def cli_control(instance: int, execution_id: str, command: str) -> dict[str, Any
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "status", "pause", "resume", "abort", "land", "disarm", "run", "land-run", "cleanup", "end"))
+    parser.add_argument("action", choices=("start", "status", "status-batch", "pause", "resume", "abort", "land", "disarm", "run", "land-run", "cleanup", "end"))
     parser.add_argument("--instance", type=int, default=0, choices=range(FLEET_CAPACITY))
     parser.add_argument("--execution-id")
     parser.add_argument("--events-after", type=int, default=-1)
+    parser.add_argument("--batch", help="status-batch only: instance:events_after pairs, comma separated, for example 0:-1,1:12")
     parser.add_argument("--px4-root", type=Path, default=Path(os.environ.get("TRINETRA_PX4_ROOT", "/home/apt8055/uav-sim/PX4-Autopilot")))
     args = parser.parse_args()
     try:
@@ -1316,6 +1334,8 @@ def main() -> int:
             result = cli_start(args.px4_root, sys.stdin.read(2_000_000))
         elif args.action == "status":
             result = read_status(args.instance, args.events_after)
+        elif args.action == "status-batch":
+            result = read_status_batch(args.batch or "")
         elif args.action == "disarm":
             result = cli_disarm(args.instance, args.px4_root)
         else:

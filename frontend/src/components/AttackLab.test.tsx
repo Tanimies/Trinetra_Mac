@@ -92,7 +92,10 @@ describe('AttackLab', () => {
       config: { ...DEFAULT_CONFIG, attacks: [{ target_aircraft: 'px4-1', type: 'drift' as const, start_s: 200, duration_s: 100, magnitude: 1, direction_deg: null }] } }
     const items = computeReadiness(draft, version(), limits)
     expect(items.map(item => [item.key, item.ok])).toEqual([['mission', true], ['attack', true], ['duration', false], ['battery', true]])
-    expect(items[2].detail).toMatch(/ends at 300 s but the route lasts 240 s/)
+    expect(items[2].detail).toMatch(/ends at 300 s but the route ends 240 s after arming/)
+    // take-off and climb come before the route: with route_end_s the same attack fits
+    const climbed = { ...version(), aircraft: version().aircraft.map(item => ({ ...item, route_end_s: 320 })) }
+    expect(computeReadiness(draft, climbed, limits)[2].ok).toBe(true)
     expect(computeReadiness(draft, null, limits)[0].ok).toBe(false)
   })
 })
@@ -220,7 +223,7 @@ describe('AttackLab Implement switch and run records', () => {
     apiMock.attackExperiments.mockResolvedValue([experimentRecord({ implemented: true, status: 'implemented' })])
     fireEvent.click(toggle)
     await waitFor(() => expect(apiMock.implementExperiment).toHaveBeenCalledWith('e1', true))
-    expect(await screen.findByText(/is implemented: it runs automatically in the next flight/)).toBeTruthy()
+    expect(await screen.findByText(/Only the monitor.s copy of the GPS data is changed/)).toBeTruthy()
     const locked = await screen.findByRole('listitem', { name: 'Experiment Drift test' })
     expect((within(locked).getByRole('button', { name: 'Delete Drift test' }) as HTMLButtonElement).disabled).toBe(true)
     expect(within(locked).getByRole('button', { name: 'Open experiment Drift test' }).textContent).toBe('OPEN')
@@ -261,5 +264,49 @@ describe('AttackLab Implement switch and run records', () => {
   it('says plainly that there are no run records yet', async () => {
     render(<AttackLab canEdit/>)
     expect(await screen.findByText(/No run records yet\. Switch Implement on/)).toBeTruthy()
+  })
+})
+
+describe('AttackLab: only the chosen mission\'s experiments are listed', () => {
+  const missions = [
+    { scenario_id: 's1', title: 'Kupwara patrol', versions: [version()] },
+    { scenario_id: 's2', title: 'Uri relief', versions: [version({ id: 'u1' })] },
+    { scenario_id: 's3', title: 'Empty mission', versions: [version({ id: 'x1' })] },
+  ]
+  const list = [
+    experimentRecord({ id: 'a', name: 'Kupwara drift', scenario_id: 's1' }),
+    experimentRecord({ id: 'b', name: 'Uri drift', scenario_id: 's2', scenario_version_id: 'u1' }),
+    experimentRecord({ id: 'c', name: 'Uri jump', scenario_id: 's2', scenario_version_id: 'u1' }),
+  ]
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    apiMock.attackLabMissions.mockResolvedValue({ missions, legacy_only_count: 0 })
+    apiMock.attackExperiments.mockResolvedValue(list)
+  })
+  const picker = () => screen.findByRole('combobox', { name: 'Show experiments of mission' }) as Promise<HTMLSelectElement>
+  const cards = () => screen.queryAllByRole('listitem', { name: /^Experiment / }).map(item => item.getAttribute('aria-label'))
+
+  it('defaults to the first mission, shows counts and start times in the list, and only that mission\'s cards', async () => {
+    render(<AttackLab canEdit/>)
+    const select = await picker()
+    await waitFor(() => expect(select.value).toBe('s1'))
+    expect(Array.from(select.options).map(item => item.textContent)).toEqual(['Kupwara patrol (1) · starts 30 s', 'Uri relief (2) · starts 30 s', 'Empty mission (0)'])
+    expect(cards()).toEqual(['Experiment Kupwara drift'])
+    expect(screen.getByText(/px4-1 .*: starts 30 s, lasts 30 s/)).toBeTruthy()
+    expect((screen.getByRole('combobox', { name: 'Mission' }) as HTMLSelectElement).value).toBe('s1')     // the new-experiment form preselects it
+  })
+
+  it('defaults to the mission selected elsewhere; switching changes the list and is remembered for the session; an empty mission says so', async () => {
+    const first = render(<AttackLab canEdit initialScenarioId="s2"/>)
+    const select = await picker()
+    await waitFor(() => expect(select.value).toBe('s2'))
+    expect(cards()).toEqual(['Experiment Uri drift', 'Experiment Uri jump'])
+    fireEvent.change(select, { target: { value: 's3' } })
+    expect(cards()).toEqual([])
+    expect(screen.getByText(/This mission has no experiments yet/)).toBeTruthy()
+    expect((screen.getByRole('combobox', { name: 'Mission' }) as HTMLSelectElement).value).toBe('s3')
+    first.unmount()
+    render(<AttackLab canEdit initialScenarioId="s2"/>)
+    await waitFor(async () => expect((await picker()).value).toBe('s3'))
   })
 })

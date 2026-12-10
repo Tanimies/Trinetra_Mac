@@ -32,7 +32,7 @@ describe('assistant option sets', () => {
     const rolePicker = buildAssistantOptions(context('B', true)).find(option => option.id === 'set-role')!
     expect(rolePicker.input?.type === 'select' && rolePicker.input.choices.map(choice => choice.value)).toEqual(['primary', 'decoy', 'standby'])
     const objectivePicker = buildAssistantOptions(context('A')).find(option => option.id === 'set-objective')!
-    expect(objectivePicker.input?.type === 'select' && objectivePicker.input.choices.map(choice => choice.value)).toContain('Relief Supply Delivery')
+    expect(objectivePicker.input?.type === 'select' && objectivePicker.input.choices.map(choice => choice.value)).toContain('Relief supply delivery, remote village')
   })
 
   it('no option both sends a message and opens a picker', () => {

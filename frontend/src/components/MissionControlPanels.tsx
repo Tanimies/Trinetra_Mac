@@ -1,8 +1,8 @@
-import { AlertTriangle, Battery, BatteryWarning, Box, CheckCircle2, Layers, LocateFixed, Maximize2, Satellite } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { AlertTriangle, Battery, BatteryWarning, Box, CheckCircle2, Layers, Maximize2 } from 'lucide-react'
 import type { MissionDeployment } from '../services/auth'
 import type { GazeboPoseSnapshot } from '../types'
 import type { MapLayers, Basemap } from './CesiumLiveMap'
-import type { Tier } from './attackLabTypes'
 import { ROLE_COLORS, THRESHOLDS, batteryTone, deploymentVersionLabel, isLegacyDeployment, routeSummary, type Alert, type AircraftRow, type LogEntry } from './missionControlModel'
 
 const NO_DATA = 'no data'
@@ -35,7 +35,7 @@ export function HeaderStrip({ deployment, chips, onOpenScenarioLab, loading = fa
   const legacy = isLegacyDeployment(deployment)
   const routes = deployment?.intent.mission_plan?.aircraft.filter(item => item.route).length ?? 0
   const scenarioLab = onOpenScenarioLab ? <button type="button" className="inline-link" onClick={onOpenScenarioLab}>Open Scenario Lab</button> : null
-  return <header className="mc-header panel" aria-label="Mission header">
+  return <header className="mc-header panel" aria-label="Mission header" data-mc-panel="header">
     <div className="mc-header-main">
       <span className="eyebrow">LIVE OPERATIONS · PX4 SITL</span>
       <h3>{deployment ? deployment.scenario_title : loading ? 'Loading the deployed mission…' : 'No mission deployed'}</h3>
@@ -59,38 +59,6 @@ export function HeaderStrip({ deployment, chips, onOpenScenarioLab, loading = fa
   </header>
 }
 
-export function AircraftCards({ rows, selectedId, onSelect, threatTiers = {} }: { rows: AircraftRow[]; selectedId: string | null; onSelect: (id: string) => void; threatTiers?: Record<string, Tier> }) {
-  return <section className="panel mc-panel" aria-label="Active aircraft">
-    <div className="panel-heading"><div><span className="eyebrow">ACTIVE AIRCRAFT</span><h3>Aircraft <span className="count-tag">{rows.length}</span></h3></div></div>
-    {rows.length === 0 ? <div className="mc-empty"><Satellite size={18}/><span>No aircraft reported or deployed.</span><small>Only systems decoded from the configured MAVLink source, or listed in a deployed mission, appear here.</small></div>
-      : <div className="mc-card-list">{rows.map(row => {
-        const vehicle = row.vehicle
-        const position = vehicle?.position
-        const tone = batteryTone(vehicle?.battery?.remaining_percent)
-        return <button key={row.id} type="button" aria-pressed={selectedId === row.id} className={`mc-aircraft-card ${selectedId === row.id ? 'selected' : ''} ${row.stale ? 'stale' : ''} ${threatTiers[row.id] && threatTiers[row.id] !== 'Low' ? `threat-${threatTiers[row.id].toLowerCase()}` : ''}`}
-          onClick={() => onSelect(row.id)} aria-label={`Select aircraft ${row.id}`}>
-          <span className="mc-card-head">
-            <i className="mc-role-dot" style={{ background: ROLE_COLORS[row.plan?.role ?? 'none'] }} aria-hidden="true"/>
-            <b>{row.id}</b>{threatTiers[row.id] && threatTiers[row.id] !== 'Low' && <small className="mc-threat-tag">THREAT {threatTiers[row.id].toUpperCase()}</small>}
-            <span className={`mc-link ${vehicle ? (row.stale ? 'stale' : 'ok') : 'none'}`}>{!vehicle ? 'NO TELEMETRY' : row.stale ? (vehicle.status === 'connected' ? 'STALE' : vehicle.status.toUpperCase()) : 'LINKED'}</span>
-          </span>
-          <span className="mc-card-grid">
-            <span>PX4 SYS<b>{row.systemId ?? NO_DATA}</b></span>
-            <span>GAZEBO<b>{row.gazeboModel ?? NO_DATA}</b></span>
-            <span>BATTERY<b className={`tone-${tone}`}>{num(vehicle?.battery?.remaining_percent, 0, '%')}</b></span>
-            <span>ALT (rel)<b>{num(position?.relative_altitude_m, 1, ' m')}</b></span>
-            <span>SPEED<b>{num(vehicle?.velocity?.ground_speed_m_s, 1, ' m/s')}</b></span>
-            <span>HEADING<b>{num(position?.heading_deg, 0, '°')}</b></span>
-            <span className="wide">LAT / LON<b>{position ? `${position.latitude.toFixed(5)}, ${position.longitude.toFixed(5)}` : NO_DATA}</b></span>
-            <span>GPS<b>{vehicle?.gps_raw ? (vehicle.gps_raw.valid ? `fix ${vehicle.gps_raw.fix_type} · ${vehicle.gps_raw.satellites_visible ?? '—'} sats` : 'no valid fix') : NO_DATA}</b></span>
-            <span>ROLE<b>{row.plan?.role ?? 'not planned'}</b></span>
-            <span className="wide">TASK<b>{row.plan?.task_type?.replace(/_/g, ' ') ?? 'not planned'} · {routeSummary(row.plan)}</b></span>
-          </span>
-        </button>
-      })}</div>}
-  </section>
-}
-
 export function SystemStatus({ chips, verified, withMission, openAlerts, notVerified = [] }: { chips: StatusChip[]; verified: number | null; withMission: number; openAlerts: number; notVerified?: Array<{ aircraft_id: string; reason: string }> }) {
   return <section className="panel mc-panel" aria-label="System status">
     <div className="panel-heading"><div><span className="eyebrow">SYSTEM STATUS</span><h3>Services</h3></div></div>
@@ -104,15 +72,39 @@ export function SystemStatus({ chips, verified, withMission, openAlerts, notVeri
   </section>
 }
 
-export function AlertsPanel({ alerts, acknowledged, onAcknowledge }: { alerts: Alert[]; acknowledged: Set<string>; onAcknowledge: (id: string) => void }) {
-  return <section className="panel mc-panel" aria-label="Alerts">
-    <div className="panel-heading"><div><span className="eyebrow">ALERTS</span><h3>Active alerts <span className="count-tag">{alerts.filter(item => !acknowledged.has(item.id)).length}</span></h3></div></div>
-    {alerts.length === 0 ? <div className="mc-empty"><CheckCircle2 size={18}/><span>No alerts from backend-reported state.</span></div>
-      : <ul className="mc-alert-list">{alerts.map(alert => <li key={alert.id} className={`${alert.severity} ${acknowledged.has(alert.id) ? 'acknowledged' : ''}`}>
-        <AlertTriangle size={14} aria-hidden="true"/><span><b>{alert.source}</b>{alert.message}</span>
-        {!acknowledged.has(alert.id) && <button type="button" onClick={() => onAcknowledge(alert.id)} title="Client-side only: hides the alert in this browser session and does not notify the backend">ACKNOWLEDGE (this browser)</button>}
-      </li>)}</ul>}
+const SEVERITY_ORDER: Record<string, number> = { critical: 0, warning: 1, info: 2 }
+
+/**
+ * The alerts, as a summary at the right end of the GPS threat band: the count, the most severe open alert in full (two lines at most) and a button for the whole list.
+ * The list is never squeezed into a small scroll box: it opens inside the card, and the band grows only while it is open.
+ */
+const openAlerts = (alerts: Alert[], acknowledged: Set<string>) => alerts.filter(item => !acknowledged.has(item.id))
+
+/** The alerts as one compact line: the count, the most severe open alert, and the toggle for the whole list (which the host shows wherever it has room). */
+export function AlertsSummary({ alerts, acknowledged, expanded, onToggle }: { alerts: Alert[]; acknowledged: Set<string>; expanded: boolean; onToggle: () => void }) {
+  const open = openAlerts(alerts, acknowledged)
+  const top = [...open].sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3))[0] ?? null
+  return <section className="mc-alerts" aria-label="Alerts">
+    <div className="mc-alerts-head"><span className="eyebrow">ALERTS</span><b>Active alerts <span className="count-tag">{open.length}</span></b>
+      {alerts.length > 0 && <button type="button" className="mc-alerts-toggle" aria-expanded={expanded} onClick={onToggle}>{expanded ? 'HIDE LIST' : `SHOW ALL ${alerts.length}`}</button>}</div>
+    {alerts.length === 0 ? <div className="mc-empty"><CheckCircle2 size={16}/><span>No alerts from backend-reported state.</span></div>
+      : top ? <p className={`mc-alerts-top ${top.severity}`} title={`${top.source}: ${top.message}`}><AlertTriangle size={13} aria-hidden="true"/><span><b>{top.source}</b> {top.message}</span></p>
+        : <p className="mc-alerts-top acknowledged">All {alerts.length} acknowledged in this browser.</p>}
   </section>
+}
+
+export function AlertsList({ alerts, acknowledged, onAcknowledge }: { alerts: Alert[]; acknowledged: Set<string>; onAcknowledge: (id: string) => void }) {
+  return <ul className="mc-alert-list" aria-label="All alerts">{alerts.map(alert => <li key={alert.id} className={`${alert.severity} ${acknowledged.has(alert.id) ? 'acknowledged' : ''}`}>
+    <AlertTriangle size={14} aria-hidden="true"/><span><b>{alert.source}</b>{alert.message}</span>
+    {!acknowledged.has(alert.id) && <button type="button" onClick={() => onAcknowledge(alert.id)} title="Client-side only: hides the alert in this browser session and does not notify the backend">ACKNOWLEDGE (this browser)</button>}
+  </li>)}</ul>
+}
+
+/** Summary and list together as one panel (kept for pages that have no threat section to host the list). */
+export function AlertsPanel({ alerts, acknowledged, onAcknowledge }: { alerts: Alert[]; acknowledged: Set<string>; onAcknowledge: (id: string) => void }) {
+  const [expanded, setExpanded] = useState(false)
+  return <div className="panel mc-panel"><AlertsSummary alerts={alerts} acknowledged={acknowledged} expanded={expanded} onToggle={() => setExpanded(value => !value)}/>
+    {expanded && <AlertsList alerts={alerts} acknowledged={acknowledged} onAcknowledge={onAcknowledge}/>}</div>
 }
 
 export function FlightLog({ entries }: { entries: LogEntry[] }) {
@@ -138,13 +130,6 @@ export function BatteryPanel({ rows }: { rows: AircraftRow[] }) {
       </li>
     })}</ul>}
     <small className="mc-note">Warning below {THRESHOLDS.batteryWarnPercent}%, critical below {THRESHOLDS.batteryCriticalPercent}%.</small>
-  </section>
-}
-
-export function HandoffsPanel() {
-  return <section className="panel mc-panel" aria-label="Mission handoffs">
-    <div className="panel-heading"><div><span className="eyebrow">MISSION HANDOFFS</span><h3>Reassignments</h3></div></div>
-    <div className="mc-empty"><span>No reassignments yet.</span><small>No backend source for live PX4 reassignment records exists yet; adaptive reassignment is validated only in the offline research simulation.</small></div>
   </section>
 }
 
@@ -194,17 +179,18 @@ export function DetailDrawer({ row }: { row: AircraftRow | null }) {
   </section>
 }
 
-export function MapToolbar({ layers, onLayers, basemap, onBasemap, follow, onFollow, onFit, selectedId }: {
+export function MapToolbar({ layers, onLayers, basemap, onBasemap, followControl, beacon, onFit }: {
   layers: MapLayers; onLayers: (next: MapLayers) => void; basemap: Basemap; onBasemap: (next: Basemap) => void
-  follow: boolean; onFollow: (next: boolean) => void; onFit: () => void; selectedId: string | null
+  followControl: ReactNode; beacon: ReactNode; onFit: () => void
 }) {
   const toggle = (key: keyof MapLayers, label: string) => <label key={key} className="mc-toggle"><input type="checkbox" checked={layers[key]} onChange={event => onLayers({ ...layers, [key]: event.target.checked })}/>{label}</label>
   return <div className="mc-map-toolbar" role="toolbar" aria-label="Map tools">
     <button type="button" onClick={onFit}><Maximize2 size={13}/> FIT TO MISSION</button>
-    <button type="button" aria-pressed={follow} disabled={!selectedId} onClick={() => onFollow(!follow)}><LocateFixed size={13}/> FOLLOW {selectedId ?? 'SELECTED'}</button>
+    {followControl}
     <label className="mc-toggle">BASEMAP<select aria-label="Basemap" value={basemap} onChange={event => onBasemap(event.target.value as Basemap)}>
       <option value="offline">Offline</option><option value="street">Street</option><option value="satellite">Satellite</option></select></label>
     {toggle('routes', 'Routes')}{toggle('geofence', 'Geofence')}{toggle('trails', 'Trails')}{toggle('labels', 'Labels')}
+    {beacon}
     <ul className="mc-legend" aria-label="Legend">
       {(['primary', 'decoy', 'standby'] as const).map(role => <li key={role}><i style={{ background: ROLE_COLORS[role] }}/>{role} route (dashed)</li>)}
       <li><i className="geofence"/>max distance from start</li><li><i className="area"/>operating area</li><li><i className="drop"/>simulated drop point</li>

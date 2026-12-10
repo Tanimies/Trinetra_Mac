@@ -1,3 +1,4 @@
+import { OBJECTIVES } from '../missionCatalogue'
 /**
  * Schema-version-2 mission plan: types, shared constants and the client mirror of the backend validation.
  *
@@ -67,19 +68,7 @@ export const EMPTY_PLAN: MissionPlan = {
   selected_uav_ids: [], activated_uav_ids: [], aircraft: [], workflow_stage: 'general', current_uav_index: 0, auto_limits: NO_AUTO_LIMITS,
 }
 
-export const MISSION_OBJECTIVES: { value: ObjectiveValue; title: string; description: string }[] = [
-  { value: 'area_survey', title: 'Area Surveillance', description: 'Observe and survey a defined area.' },
-  { value: 'search_rescue', title: 'Search and Rescue', description: 'Organize an advisory search of an area.' },
-  { value: 'perimeter_monitoring', title: 'Border / Perimeter Monitoring', description: 'Patrol a boundary.' },
-  { value: 'inspection', title: 'Infrastructure Inspection', description: 'Inspect operator-selected points.' },
-  { value: 'disaster_assessment', title: 'Disaster Assessment', description: 'Survey a response area.' },
-  { value: 'agricultural_survey', title: 'Agricultural Surveying', description: 'Cover an agricultural area.' },
-  { value: 'mapping_survey', title: 'Mapping and Terrain Survey', description: 'Cover an area for mapping.' },
-  { value: 'target_tracking', title: 'Target Tracking', description: 'Waypoint route only; no tracking capability exists.' },
-  { value: 'environmental_monitoring', title: 'Environmental Monitoring', description: 'Observe operator-selected points.' },
-  { value: 'custom_mission', title: 'Custom Mission', description: 'Waypoint route only.' },
-  { value: 'relief_supply_delivery', title: 'Relief Supply Delivery', description: 'Simulated delivery of relief supplies to a drop point.' },
-]
+export const MISSION_OBJECTIVES: { value: ObjectiveValue; title: string; description: string }[] = (['area_survey', 'search_rescue', 'perimeter_monitoring', 'inspection', 'disaster_assessment', 'agricultural_survey', 'mapping_survey', 'target_tracking', 'environmental_monitoring', 'custom_mission', 'relief_supply_delivery'] as ObjectiveValue[]).map(value => ({ value, title: OBJECTIVES[value].title, description: OBJECTIVES[value].description }))
 /** Objective -> suggested default task type only; the operator always picks the task type explicitly. */
 export const OBJECTIVE_DEFAULT_TASK: Record<ObjectiveValue, TaskType> = {
   search_rescue: 'expanding_square_search',
@@ -140,11 +129,11 @@ export const TASK_SPECS: TaskSpec[] = [
     P({ key: 'sector_count', label: 'Number of sweeps', kind: 'number', required: false, min: 1, max: 6, step: 1, help: 'How many sweeps to fly.', example: '3' }),
     P({ key: 'heading_deg', label: 'First sweep heading (deg)', kind: 'number', required: false, min: 0, max: 359, step: 1, help: 'Bearing where the first sweep starts.', example: '0' }),
   ] },
-  { value: 'coverage_survey', label: 'Coverage survey', summary: 'Parallel tracks (lawnmower) over the operating area.', params: [
+  { value: 'coverage_survey', label: 'Valley area survey', summary: 'Parallel tracks (lawnmower) over the operating area.', params: [
     P({ key: 'line_spacing_m', label: 'Line spacing (m)', kind: 'number', required: true, min: 2, max: 1000, step: 1, help: 'Distance between parallel tracks.', example: '25' }),
     P({ key: 'heading_deg', label: 'Track heading (deg)', kind: 'number', required: false, min: 0, max: 359, step: 1, help: 'Direction the tracks run, clockwise from north.', example: '90' }),
   ] },
-  { value: 'perimeter_patrol', label: 'Perimeter patrol', summary: 'Fly the boundary of the operating area, or your own path, for several laps.', params: [
+  { value: 'perimeter_patrol', label: 'Border perimeter patrol, LoC sector', summary: 'Fly the boundary of the operating area, or your own path, for several laps.', params: [
     P({ key: 'path', label: 'Custom path (optional)', kind: 'points', required: false, help: 'Map points to patrol instead of the area boundary.', example: 'Click two or more points.' }),
     P({ key: 'laps', label: 'Laps', kind: 'number', required: false, min: 1, max: 10, step: 1, help: 'Times to repeat the patrol.', example: '2' }),
   ] },
@@ -154,17 +143,19 @@ export const TASK_SPECS: TaskSpec[] = [
     P({ key: 'orbit_points', label: 'Waypoints per orbit', kind: 'number', required: false, min: 4, max: 16, step: 1, help: 'Waypoints used to approximate each orbit.', example: '8' }),
     P({ key: 'hover_s', label: 'Hover per point (s)', kind: 'number', required: false, min: 0, max: 3600, step: 1, help: 'Time spent at each point.', example: '10' }),
   ] },
-  { value: 'waypoint_route', label: 'Waypoint route', summary: 'Fly the ordered map points you click.', params: [
+  { value: 'waypoint_route', label: 'Corridor waypoint route', summary: 'Fly the ordered map points you click.', params: [
     P({ key: 'points', label: 'Waypoints', kind: 'points', required: true, help: 'Ordered route points picked on the map.', example: 'Click the route points in order.' }),
   ] },
   { value: 'loiter_hold', label: 'Loiter / hold', summary: 'Climb, hold position, then return. Uses the loiter duration.', params: [
     P({ key: 'hold_point', label: 'Hold point (optional)', kind: 'point', required: false, help: 'Where to hold; defaults to above the start.', example: 'Click on the map.' }),
   ] },
-  { value: 'payload_dropoff', label: 'Relief supply drop-off (simulated)', summary: 'Fly to a drop point, descend to a low hover and log a simulated payload_released event. No release command is sent.', params: [
+  { value: 'payload_dropoff', label: 'Relief supply delivery, remote village / waypoints then drop (simulated)', summary: 'Fly to a drop point (or through waypoints, then the drop), descend to a low hover and log a simulated payload_released event. No release command is sent.', params: [
     P({ key: 'drop_point', label: 'Drop point', kind: 'point', required: true, help: 'Map point inside the operating area.', example: 'Click the delivery spot.' }),
     P({ key: 'drop_altitude_m', label: 'Drop altitude (m)', kind: 'number', required: true, min: 1, max: 500, step: 0.5, help: 'Low hover height at the drop point; must not exceed the altitude limit.', example: '8' }),
     P({ key: 'hover_duration_s', label: 'Hover duration (s)', kind: 'number', required: true, min: 0, max: 3600, step: 1, help: 'Seconds hovering before the simulated release.', example: '20' }),
     P({ key: 'payload_category', label: 'Payload category', kind: 'select', required: true, help: 'Fixed list: relief supplies, medical kit or flotation device.', example: 'Medical kit' }),
+    P({ key: 'points', label: 'Waypoints before the drop (optional)', kind: 'points', required: false, help: 'Waypoints then drop, supply corridor: fly through these points in order; leave empty to fly straight to the drop point.', example: 'Click the corridor points in order.' }),
+    P({ key: 'drop_index', label: 'Which waypoint is the drop (1 = first; empty = the last)', kind: 'number', required: false, min: 0, max: 49, step: 1, help: 'The simulated release happens at this waypoint (counted from 0). Only with waypoints.', example: '2' }),
   ] },
 ]
 TASK_SPECS.push({ value: 'ground_standby', label: 'Stay on the ground (standby)', summary: 'The aircraft stays on the ground at its start: it is never armed or flown.', params: [] })

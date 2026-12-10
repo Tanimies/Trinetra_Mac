@@ -1,0 +1,197 @@
+/* Mission Control: where everything sits. ONE grid for the whole page, twelve equal columns and one gap. Every panel says how many columns it spans and the rows follow
+   from the order of the panels in the page, so nothing is placed by name, by number or by position:
+
+     header strip                                  (12)
+     location strip                                (12, only when the simulation is away from the mission start)
+     GPS threat section                            (12: headline and alerts, a card per aircraft, the detail strip, the story and the response log)
+     map (9) | Deployed mission (3), the same height
+     aircraft cards (9) | Keep control of the selected aircraft (3)
+     diagnostics, one tab at a time                (12)
+     detector details                              (12)
+
+   Columns of a row stretch to the same height. The only fixed size is the map's own container. The only things taken out of the flow are the two scroll areas that must
+   not make their row taller (the Deployed mission content and the alert list), and they sit inside a box the grid has already sized. */
+.mc-dashboard {
+  --mc-gap: 16px;
+  --mc-map-h: clamp(420px, 58vh, 760px);                       /* the map: about 58 % of the window height, never under 420 px */
+  display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--mc-gap); align-items: stretch; min-width: 0;
+}
+.mc-dashboard > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
+.mc-dashboard > .mc-map-panel, .mc-dashboard > .mc-aircraft { grid-column: span 9; }
+.mc-dashboard > .mc-exec, .mc-dashboard > .mc-operator { grid-column: span 3; }
+
+/* ---- header strip: one slim row (title and version on the left, the status chips on the right) */
+.mc-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 10px 16px; }
+.mc-header-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; flex: 1 1 300px; min-width: 0; }
+.mc-header-main h3 { margin: 0; font-size: 16px; }
+.mc-header-main .eyebrow { flex: none; }
+.mc-header-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.mc-header .mc-chips { flex: 2 1 520px; justify-content: flex-end; }
+
+/* ---- location strip: one slim line, or the amber notice with its button at the right; an empty one takes no space */
+.mc-location { padding: 6px 14px; }
+.mc-location:has(.sim-location-notice) { padding: 0; border: 0; background: none; box-shadow: none; }
+.mc-location:not(:has(.sim-location > *)) { display: none; }       /* the notice renders an empty wrapper while a flight is running and nothing is wrong: that must not leave a blank strip */
+.mc-location .sim-location { gap: 0; }
+.mc-location .sim-location-line { margin: 0; }
+.mc-location .sim-location-notice { padding: 8px 14px; align-items: center; }
+.mc-location .sim-location-notice > div { gap: 2px; }
+
+/* ---- map: its own container, relatively positioned, clipped, with an explicit size; the toolbar sits inside its top edge */
+.mc-map-panel { position: relative; display: flex; flex-direction: column; overflow: hidden; }
+.mc-map-panel > .panel-heading, .mc-map-panel > .mc-map-toolbar { flex: none; }
+.mc-map-frame { position: relative; flex: none; height: var(--mc-map-h); overflow: hidden; background: #07111c; }
+.mc-map-frame .cesium-live-map { position: absolute; inset: 0; height: auto; min-height: 0; max-height: none; }
+
+/* ---- Deployed mission: as tall as the map beside it. Its content scrolls inside it (visible scrollbar and edge shadows); it never makes the row taller */
+.mc-exec { display: flex; flex-direction: column; min-height: 0; padding-bottom: 0; }
+.mc-exec > .panel-heading { flex: none; }
+.mc-scroll-host { position: relative; flex: 1 1 auto; min-height: 220px; }
+.mc-scroll {
+  position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; padding: 12px 0 14px; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: #4a6a82 #0a1623; scrollbar-gutter: stable;
+  background:                                                                                    /* edge shadows that show where there is more to scroll to */
+    linear-gradient(#0a1623 30%, rgba(10, 22, 35, 0)) center top / 100% 26px no-repeat local,
+    linear-gradient(rgba(10, 22, 35, 0), #0a1623 70%) center bottom / 100% 26px no-repeat local,
+    radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, .5), rgba(0, 0, 0, 0)) center top / 100% 9px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, .5), rgba(0, 0, 0, 0)) center bottom / 100% 9px no-repeat scroll,
+    #0a1623;
+}
+.mc-scroll::-webkit-scrollbar { width: 10px; }
+.mc-scroll::-webkit-scrollbar-track { background: #0a1623; }
+.mc-scroll::-webkit-scrollbar-thumb { background: #35516a; border: 2px solid #0a1623; border-radius: 6px; }
+.mc-scroll:focus-visible { outline: 2px solid #8fdcff; outline-offset: -2px; }
+
+/* ---- GPS threat section: ONE full-width panel. Top line (headline, probability, aircraft, tier, the one-line explanation, the alert sound, the alerts summary), one card per
+   aircraft side by side, the detail strip of the selected or affected aircraft in three columns, and a collapsed row for the attack story and the response log.
+   It is as short as its content: nothing in it has a fixed height. */
+.mc-threat { display: grid; gap: 10px; align-content: start; padding: 10px 16px 12px; border-left: 4px solid #3b6f5c; }
+.mc-threat.has-critical { border-color: rgba(255, 90, 98, .7); border-left-color: #ff5a62; }
+.mc-threat-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; min-width: 0; }
+.mc-threat-eyebrow { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.mc-threat-top .mc-threat-headline { font-size: 24px; flex: none; }
+.mc-threat-top .mc-threat-explain { flex: 1 1 260px; max-width: none; min-width: 200px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.mc-threat-top .threat-sound { flex: none; opacity: 1; color: #b6c9d6; }
+.mc-threat-top .mc-alerts { flex: 0 1 380px; min-width: 240px; padding: 0 0 0 16px; border-left: 1px solid var(--border); }
+.mc-alerts-head { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; font-size: 13px; }
+.mc-alerts-head .mc-alerts-toggle { margin-left: auto; }
+.mc-alerts .mc-empty { display: flex; align-items: center; gap: 8px; margin: 2px 0 0; }
+.mc-alerts-top { margin: 2px 0 0; }
+.mc-threat > .mc-alert-list { margin: 0; padding: 0; max-height: 240px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4a6a82 transparent; }
+.mc-threat > .mc-note, .mc-threat > .threat-waiting, .mc-threat > .threat-banner, .mc-threat > .threat-continuity { margin: 0; }
+.mc-threat > .threat-banner { padding: 8px 12px; }
+.mc-threat-suggest { margin: 0; }
+
+/* a card per aircraft: they share the full width equally (--cols is the aircraft count) and wrap only on narrow windows */
+.mc-tcards { display: grid; grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; }
+.mc-tcard-cell { display: flex; min-width: 0; }
+.mc-tcard { flex: 1 1 auto; display: grid; gap: 7px; align-content: start; min-width: 0; padding: 10px 12px; text-align: left; color: var(--text); font: inherit; cursor: pointer; background: var(--bg2); border: 1px solid var(--border); border-left-width: 4px; border-radius: 3px; }
+.mc-tcard:hover { border-color: #4a6a82; }
+.mc-tcard.tone-low { border-left-color: #3b6f5c; } .mc-tcard.tone-medium { border-left-color: #d4a84a; } .mc-tcard.tone-high { border-left-color: #f0883a; } .mc-tcard.tone-critical { border-left-color: #ff5a62; } .mc-tcard.tone-muted, .mc-tcard.tone-amber { border-left-color: #5b7385; }
+.mc-tcard.selected { background: rgba(103, 232, 249, .07); border-color: #67e8f9; }
+.mc-tcard.affected { box-shadow: 0 0 0 1px rgba(255, 120, 110, .6); }
+.mc-tcard-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.mc-tcard-name b { font-size: 14px; } .mc-tcard-name small { color: var(--muted); font: 9px var(--mono); text-transform: uppercase; letter-spacing: .06em; }
+.mc-tcard-chip { margin-left: auto; padding: 1px 8px; border: 1px solid var(--border); border-radius: 10px; font: 600 9px var(--mono); letter-spacing: .08em; white-space: nowrap; }
+.mc-tcard-chip.low { color: #7fdcb0; border-color: #3b6f5c; } .mc-tcard-chip.medium { color: #f0c860; border-color: #d4a84a; } .mc-tcard-chip.high { color: #ffa45c; border-color: #f0883a; } .mc-tcard-chip.critical { color: #ff7b80; border-color: #ff5a62; } .mc-tcard-chip.muted, .mc-tcard-chip.amber { color: #9fb3c3; }
+.mc-tcard-score { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(36px, 56px); gap: 8px; align-items: center; }
+.mc-tcard-bar { height: 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; } .mc-tcard-bar i { display: block; height: 100%; }
+.mc-tcard-score strong { font-size: 17px; font-variant-numeric: tabular-nums; } .mc-tcard-score .threat-spark { width: 100%; height: 22px; }
+.mc-tcard-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font: 10px var(--mono); } .mc-tcard-facts b { color: #e8f1f8; font-weight: 600; }
+.mc-tcard-note { color: #9fb3c3; font-size: 12px; line-height: 1.4; }
+
+/* the detail strip: evidence and scores | recommendation, suggested action | the response buttons */
+.mc-tstrip { display: grid; gap: 8px; min-width: 0; }
+.mc-tbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 22px; min-width: 0; }
+.mc-tbar-source { margin-left: auto; color: #8ea6b8; font: 10px var(--mono); }
+.mc-tcard.ground { cursor: default; opacity: .8; }
+.mc-threat .mc-tstrip .threat-card { container-type: normal; padding: 12px 14px; }
+.threat-strip-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px 22px; align-items: start; }
+.threat-wide .threat-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.threat-wide .threat-options button { min-height: 32px; white-space: normal; line-height: 1.25; padding: 4px 8px; text-align: center; }
+.threat-wide .threat-why-disabled { font-size: 11px; }
+.threat-wide .mc-threat-suggest { padding: 10px 12px; }
+.threat-wide .threat-values { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* the attack story and the response log: one collapsed row */
+.mc-tlog { display: grid; gap: 8px; }
+.mc-tlog-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 24px; }
+.mc-tlog-body h4 { margin: 0 0 6px; font: 600 10px var(--mono); letter-spacing: .12em; color: #8ea6b8; text-transform: uppercase; }
+.mc-tlog .mc-story { max-height: 220px; } .mc-response-log { max-height: 220px; overflow: auto; }
+
+/* ---- aircraft cards: a wrapping grid, every card grows to fill its row; the details of the selected aircraft sit below the cards and take the rest of the panel's height */
+.mc-aircraft { display: flex; flex-direction: column; padding-bottom: 0; }
+.mc-aircraft > .panel-heading { flex: none; padding: 10px 16px; }
+.mc-aircraft > .mc-empty { margin: 10px 16px 14px; }
+.mc-aircraft-grid { flex: none; display: flex; flex-wrap: wrap; gap: 12px; list-style: none; margin: 0; padding: 14px 16px 0; }
+.mc-acard { flex: 1 1 172px; min-width: 0; }
+.mc-aircraft-detail { flex: 1 1 auto; display: flex; margin-top: 14px; }
+.mc-aircraft-detail > .mc-drawer { flex: 1 1 auto; }
+
+/* ---- Keep control: the selected aircraft's controls; the groups share the panel's width */
+.mc-operator { display: flex; flex-direction: column; gap: 10px; padding-bottom: 14px; }
+.mc-operator > .panel-heading { flex: none; padding: 10px 14px; }
+.mc-operator > .mc-note { margin: 0 14px; }
+.mc-control-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); grid-auto-rows: minmax(38px, 1fr); flex: 1 1 auto; gap: 8px; margin: 0 14px; }    /* a tall row makes the buttons taller, never leaves a blank band */
+.mc-control-group > button { min-height: 38px; padding: 4px 6px; font: 10px/1.2 var(--mono); letter-spacing: .03em; white-space: normal; text-align: center; }
+.mc-danger-zone { padding: 10px; border: 1px solid rgba(255, 110, 110, .35); background: rgba(255, 90, 98, .05); }
+.mc-danger-note { grid-column: 1 / -1; margin: 0; color: #ffb0b0; font: 10px/1.5 var(--mono); }
+.mc-danger-zone > .mc-exec-restart { grid-column: 1 / -1; }
+.mc-why { display: grid; gap: 4px; margin: 0 14px; padding: 0; list-style: none; font-size: 11px; line-height: 1.45; }
+.mc-why b { display: inline-block; min-width: 58px; margin-right: 6px; color: var(--amber); font: 9px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.mc-operator > .mc-action-result { margin: 0 14px; }
+
+/* ---- diagnostics and detector details: full-width rows */
+.mc-diagnostics, .mc-details { min-width: 0; }
+
+/* ---- 900 to 1279 px: the map and the Deployed mission panel stack (the map first, each full width); the aircraft and Keep control keep their two columns, 2 : 1;
+   the detail strip's three columns become two */
+@media (max-width: 1279px) {
+  .mc-dashboard > .mc-aircraft { grid-column: span 8; }
+  .mc-dashboard > .mc-operator { grid-column: span 4; }
+  .mc-dashboard > .mc-map-panel, .mc-dashboard > .mc-exec { grid-column: 1 / -1; }
+  .mc-acard { flex-basis: 150px; }
+  .mc-aircraft-detail .mc-drawer-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .mc-scroll-host { min-height: 0; }
+  .mc-scroll { position: static; overflow: visible; background: none; padding: 12px 0 14px; scrollbar-gutter: auto; }
+  .threat-strip-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .threat-strip-actions { grid-column: 1 / -1; }
+}
+/* ---- under 900 px: one column, in the same order; the aircraft cards of the threat section wrap to three, then two, per row */
+@media (max-width: 899px) {
+  .mc-dashboard > .mc-aircraft, .mc-dashboard > .mc-operator { grid-column: 1 / -1; }
+  .mc-tcards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .threat-strip-body, .mc-tlog-body { grid-template-columns: minmax(0, 1fr); }
+  .mc-threat-top .mc-alerts { flex: 1 1 100%; padding-left: 0; border-left: 0; }
+}
+@media (max-width: 599px) {
+  .mc-tcards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ---- map toolbar: the Follow control and the GPS threat triangle. The triangle sits at the far right of the tool row; its slot is always reserved, so nothing shifts when it appears. */
+.mc-map-toolbar .mc-legend { flex: 1 1 100%; }
+.mc-follow { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.mc-follow.on .mc-follow-toggle { border-color: #67e8f9; background: rgba(103, 232, 249, .14); color: #c9f7ff; }
+.mc-follow.off .mc-follow-toggle { color: #9fb3c3; }
+.mc-follow-select { min-height: 28px; max-width: 190px; background: var(--bg2); color: var(--text); border: 1px solid var(--border); font: 10px var(--mono); }
+.mc-follow-note { font: 10px var(--mono); color: #f0c860; max-width: 280px; }
+.mc-beacon-slot { position: relative; display: inline-flex; align-items: center; justify-content: flex-end; margin-left: auto; min-width: 34px; min-height: 28px; }
+.mc-map-toolbar .mc-beacon { gap: 6px; padding: 0 10px; font: 700 10px var(--mono); letter-spacing: .08em; cursor: pointer; }
+.mc-map-toolbar .mc-beacon.watch { color: #f0c860; border-color: #d4a84a; background: rgba(212, 168, 74, .12); }
+.mc-map-toolbar .mc-beacon.flash { color: #ff5a62; border-color: #ff5a62; background: rgba(255, 90, 98, .14); animation: mc-beacon-flash 1s steps(1, end) infinite; }      /* about one flash a second */
+.mc-map-toolbar .mc-beacon.steady-red { color: #ff5a62; border: 2px solid #ff5a62; background: rgba(255, 90, 98, .22); }
+@keyframes mc-beacon-flash { 0%, 49% { opacity: 1; } 50%, 100% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .mc-map-toolbar .mc-beacon.flash { animation: none; border: 3px solid #ff5a62; background: rgba(255, 90, 98, .3); color: #fff; } }
+.mc-beacon-tip { display: none; position: absolute; right: 0; top: 100%; z-index: 6; margin-top: 4px; padding: 6px 10px; border: 1px solid var(--border); background: #0a1623; color: #e8f1f8; font: 11px/1.4 var(--mono); white-space: nowrap; }
+.mc-beacon-slot:hover .mc-beacon-tip, .mc-beacon:focus-visible + .mc-beacon-tip { display: block; }
+@media (max-width: 1099px) { .mc-beacon-text { display: none; } .mc-follow-select { max-width: 130px; } }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); border: 0; white-space: nowrap; }
+
+/* ---- a simulated attack is on: a notice above the threat section; the sound control in the threat section */
+.mc-attack { display: grid; gap: 4px; padding: 10px 16px; border: 1px solid rgba(255, 90, 98, .7); border-left: 4px solid #ff3b47; background: rgba(255, 59, 71, .08); }
+.mc-attack-title { display: flex; align-items: center; gap: 8px; color: #ff8a90; font: 700 11px var(--mono); letter-spacing: .1em; }
+.mc-attack ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 13px; }
+.mc-attack small { color: #9fb3c3; }
+.mc-sound { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.mc-sound-state { color: #8ea6b8; font: 10px var(--mono); }
+.mc-sound-test { min-height: 26px; padding: 0 10px; font: 10px var(--mono); letter-spacing: .08em; }

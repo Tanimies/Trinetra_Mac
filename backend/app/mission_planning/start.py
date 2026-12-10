@@ -49,7 +49,7 @@ def mission_start(plan: Optional[MissionPlan]) -> Optional[dict[str, Any]]:
     for aircraft in ordered:
         point = takeoff_point(aircraft)
         if point is not None:
-            home = {"latitude": point.latitude, "longitude": point.longitude, "altitude_m": DEFAULT_HOME_ALTITUDE_M,
+            home = {"latitude": point.latitude, "longitude": point.longitude, "altitude_m": plan.launch_altitude_m if plan.launch_altitude_m is not None else DEFAULT_HOME_ALTITUDE_M,
                     "uav_id": aircraft.uav_id, "role": aircraft.role,
                     "definition": "Take-off point of the primary aircraft (its start location, the first route waypoint)."}
             spawned = spawn_poses(plan, home)

@@ -75,7 +75,7 @@ function renderLab(props: { isOperator?: boolean; onMissionDeployed?: (deploymen
 
 async function sectionA(count: number) {
   fireEvent.change(await screen.findByLabelText('SCENARIO TITLE'), { target: { value: 'Workflow plan' } })
-  fireEvent.click(screen.getByRole('checkbox', { name: /Custom Mission/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /Custom corridor mission/ }))
   click('SET TEST AREA')
   fireEvent.change(screen.getByLabelText(/MAX DISTANCE FROM START/), { target: { value: '1500' } })
   fireEvent.change(screen.getByLabelText(/MAX ALTITUDE/), { target: { value: '100' } })
@@ -204,15 +204,15 @@ describe('Scenario Lab workflow (schema 2)', () => {
     renderLab()
     click('Open Scenario Lab assistant')
     await sectionA(1)
-    fireEvent.click(screen.getByRole('checkbox', { name: /Area Surveillance/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /Valley area survey/ }))
     fireEvent.change(screen.getByLabelText(/TASK TYPE/), { target: { value: 'coverage_survey' } })
-    fireEvent.click(screen.getByRole('checkbox', { name: /Area Surveillance/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /Valley area survey/ }))
     const checklist = document.querySelector('.scenario-review-validation')!.textContent ?? ''
-    expect(checklist).toMatch(/px4-1: the Coverage survey task is not allowed for the selected objectives\./)
+    expect(checklist).toMatch(/px4-1: the Valley area survey task is not allowed for the selected objectives\./)
     say('what is missing?')
     await waitFor(() => expect(lastReply()).toBeTruthy())
     say('is everything ready?')
-    await waitFor(() => expect(lastReply()).toContain('px4-1: the Coverage survey task is not allowed for the selected objectives.'))
+    await waitFor(() => expect(lastReply()).toContain('px4-1: the Valley area survey task is not allowed for the selected objectives.'))
   })
 
   const nextAction = () => screen.getByRole('group', { name: 'Next action' })

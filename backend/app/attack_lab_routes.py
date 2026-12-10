@@ -83,7 +83,7 @@ class ExperimentRequest(StrictModel):
     @field_validator("status", mode="before")
     @classmethod
     def implemented_is_not_requested(cls, value: Any) -> Any:
-        return "ready" if value == "implemented" else value      # "implemented" is only set by the Implement switch
+        return "ready" if value in ("implemented", "completed") else value      # both are only set by the Implement switch and the runner
 
     @field_validator("preset_id")
     @classmethod
@@ -160,8 +160,14 @@ def preset_catalogue(aircraft_count: Optional[int] = None) -> dict[str, list[dic
     return {"presets": offered, "hidden": hidden}
 
 
+# Attack times are on the attack clock, which starts when the aircraft arms: take-off and the climb come BEFORE the route. Measured in the simulator: 40-41 s to 100 m.
+CLIMB_S_PER_M = 0.42
+
+
 def _aircraft_info(plan) -> dict[str, dict[str, Any]]:
-    return {item.uav_id: {"role": item.role, "reassignable": item.reassignable, "duration_s": item.route.duration_s if item.route else None}
+    """duration_s is the flying time of the route; route_end_s is when it ends on the attack clock (take-off and climb included)."""
+    return {item.uav_id: {"role": item.role, "reassignable": item.reassignable, "duration_s": item.route.duration_s if item.route else None,
+                          "route_end_s": round(item.route.duration_s + CLIMB_S_PER_M * float(getattr(item, "altitude_m", 0.0) or 0.0), 1) if item.route else None}
             for item in plan.aircraft}
 
 
@@ -233,11 +239,11 @@ def validate_experiment(request: ExperimentRequest, plan) -> list[dict[str, Any]
         if attack.target_aircraft not in info:
             issues.append({"code": "target_not_in_plan", "message": f"{attack.target_aircraft} is not an aircraft of the referenced plan.", "field": f"{field}.target_aircraft"})
             continue
-        duration = info[attack.target_aircraft]["duration_s"]
+        duration = info[attack.target_aircraft]["route_end_s"]
         if duration is None:
             issues.append({"code": "route_missing", "message": f"{attack.target_aircraft} has no generated route, so the attack window cannot be checked.", "field": f"{field}.start_s"})
         elif attack.end_s > duration:
-            issues.append({"code": "attack_outside_route", "message": f"The attack ends at {attack.end_s:g} s but {attack.target_aircraft}'s route lasts about {duration:g} s.", "field": f"{field}.duration_s"})
+            issues.append({"code": "attack_outside_route", "message": f"The attack ends at {attack.end_s:g} s but {attack.target_aircraft}'s route ends about {duration:g} s after arming.", "field": f"{field}.duration_s"})
     if not request.config.allow_overlap:
         by_target: dict[str, list[tuple[float, float, int]]] = {}
         for index, attack in enumerate(attacks):
@@ -268,6 +274,7 @@ def _view(record: dict[str, Any], latest_version_by_scenario: dict[str, str], re
             # never run: edit in place or delete outright. Has results: edits are saved as a copy; delete keeps the results.
             "edit_mode": "copy" if count else "in_place", "delete_keeps_results": count > 0,
             "implemented": record.get("status") == live_experiments.IMPLEMENTED,
+        "run": live_experiments.run_state(record["id"], record.get("status") or "draft"),
             "implement_note": ("Implemented: it runs automatically in the next flight of this exact mission version and cannot be edited or deleted until Implement is switched off."
                                if record.get("status") == live_experiments.IMPLEMENTED else
                                "Not implemented: it does nothing until Implement is switched on. It then runs automatically in a flight of this exact version."),
@@ -568,7 +575,36 @@ def implement_experiment(experiment_id: str, payload: ImplementRequest, request:
                         target_type="attack_experiment", target_id=experiment_id, metadata={"scenario_version_id": source["scenario_version_id"]})
     else:
         saved = source
-    return _view(saved, _latest_versions(context, {saved["scenario_id"]}))
+    # Implement means NOW when the mission is already flying; otherwise it stays armed for the next flight and the answer says so.
+    message = "Implement is off."
+    if payload.enabled:
+        from .research_routes import _deployment_roles
+        already = live_experiments.run_state(experiment_id, saved["status"]).get("in_flight") or live_experiments.run_state(experiment_id, saved["status"])["state"] == "running"
+        message = "Already armed in the running flight." if already else live_experiments.arm_active(experiment_id, context, _deployment_roles(context))["message"]
+    else:
+        live_experiments.disarm(experiment_id, context)
+    return {**_view(saved, _latest_versions(context, {saved["scenario_id"]})), "message": message}
+
+
+@router.post("/api/attack-lab/experiments/{experiment_id}/rearm")
+def rearm_experiment(experiment_id: str, request: Request, context: AuthContext = Depends(require_permission(Permission.SCENARIO_CREATE)),
+                     _csrf: AuthContext = Depends(require_csrf)) -> dict:
+    """Back to ready (from implemented or completed): stops any injection of it at once, so it can be implemented again."""
+    _require_general(context)
+    source = _visible_experiment(experiment_id, context)
+    if source["status"] in (live_experiments.IMPLEMENTED, live_experiments.COMPLETED):
+        live_experiments.disarm(experiment_id, context)
+        source = save_attack_experiment(source["owner_user_id"], source["name"], source["scenario_id"], source["scenario_version_id"], source["preset_id"],
+                                        source["seed"], "ready", source["config"], experiment_id=experiment_id)
+        add_audit_event(action="attack_experiment_rearmed", outcome="success", reason="Re-armed: back to ready.", request_id=getattr(request.state, "request_id", "request-unavailable"),
+                        actor_id=context.user.id, actor_name=context.user.full_name, target_type="attack_experiment", target_id=experiment_id, metadata={})
+    return {**_view(source, _latest_versions(context, {source["scenario_id"]})), "message": "Ready."}
+
+
+@router.get("/api/attack-lab/active")
+def active_attacks(_context: AuthContext = Depends(require_permission(Permission.MISSION_READ_OWN))) -> dict:
+    """Attacks that are ON right now (aircraft, type, time left, how far the reported position is from the true one). Nothing about attacks not yet started."""
+    return {"attacks": live_experiments.active_attacks(), "simulation_only": True}
 
 
 @router.get("/api/attack-lab/live")

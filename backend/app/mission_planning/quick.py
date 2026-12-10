@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .. import config
 from .generators import PlanningLimits
 from .geometry import distance_m, from_enu, geodesic_m, to_enu
+from .catalogue import MISSION_KINDS
 from .schemas import PLAN_MAX_AIRCRAFT, AircraftPlan, AutoLimits, GeoPoint, MissionConstraints, MissionPlan, OperatingArea, TaskParameters
 from .start import takeoff_point
 from .validation import PlanIssue, plan_warnings, point_in_area, start_to_area_distance_m, validate_aircraft, validate_plan
@@ -98,6 +99,11 @@ QUICK_TYPES: dict[str, dict[str, Any]] = {
         "keywords": ["then drop", "drop after", "waypoints then", "via", "through the points", "then deliver"],
     },
 }
+
+
+for _key, _spec in QUICK_TYPES.items():          # the words people read come from the one shared catalogue; the codes above never change
+    _spec["label"] = MISSION_KINDS[_key]["label"]
+    _spec["description"] = MISSION_KINDS[_key]["description"]
 
 
 def quick_defaults(limits: Optional[PlanningLimits] = None) -> dict[str, Any]:

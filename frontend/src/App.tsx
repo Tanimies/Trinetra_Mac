@@ -1,4 +1,6 @@
 import { BUILD_LABEL, OVERVIEW } from './overviewText'
+import { AdaptIllustration, DetectIllustration } from './visuals/StoryIllustrations'
+import { useReadoutClearance } from './visuals/useReadoutClearance'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -12,12 +14,12 @@ import { DetectorStatus } from './components/DetectorStatus'
 import { Px4MissionControl } from './components/Px4MissionControl'
 import { ScenarioWorkspace } from './components/ScenarioWorkspace'
 import { AttackLab } from './components/AttackLab'
+import { installAudioUnlock } from './components/alertSound'
 import { ThreatReplayPanel } from './components/ThreatReplayPanel'
 import { api } from './services/api'
 import { CommandPalette } from './components/CommandPalette'
 import { ToastHost } from './components/Toasts'
 import { FrameScrubber, SnowFall } from './visuals/VideoBackdrop'
-import { FleetStrip } from './visuals/FleetStrip'
 import { makeProgress, useDescent } from './visuals/useDescent'
 import { ELEVATION_CAPTION, ELEVATION_TOP_M, formatElevation } from './visuals/elevation'
 import { useVisuals } from './visuals/useVisuals'
@@ -27,6 +29,8 @@ import './visuals/visuals.css'
 import './visuals/overview-descent.css'
 import './visuals/uk-defence.css'
 import type { MissionDeployment, UserSession } from './services/auth'
+
+installAudioUnlock()      // a browser only plays sound after the first click or key press on the page
 import type { MissionState, RunRecord, UAV } from './types'
 
 const ThreeEnvironment = lazy(() => import('./components/ThreeEnvironment').then(module => ({ default: module.ThreeEnvironment })))
@@ -81,6 +85,7 @@ function Overview({ onNavigate, onCreate }: { onNavigate: (tab: Tab) => void; on
   const progress = useRef(makeProgress()).current
   const bay = useRef<HTMLElement>(null)
   useDescent(story, readout, progress)
+  useReadoutClearance(story)
   useEffect(() => {          // the sticky programme strip sits directly under the header, whatever height the header has
     const header = document.querySelector<HTMLElement>('.topbar')
     const root = story.current
@@ -116,14 +121,12 @@ function Overview({ onNavigate, onCreate }: { onNavigate: (tab: Tab) => void; on
       <button className="scroll-cue" onClick={() => document.getElementById('story')?.scrollIntoView({ behavior: 'smooth' })}><span>SCROLL TO EXPLORE</span><ArrowDown size={14} /></button>
     </section>
     {gap}
-    <section className="overview-fleet ov-waypoint sec" aria-label="Fleet summary"><div className="eyebrow">FLEET NOW <span>— LIVE FROM THE BACKEND</span></div><FleetStrip/></section>
-    {gap}
     <section className="story-intro ov-waypoint sec" id="story"><div className="eyebrow">THE RESILIENCE LOOP <span>— 01 / 04</span></div><h2>One altered coordinate<br />can change the whole picture.</h2><p>{OVERVIEW.intro}</p></section>
     {gap}
     <section className="story-grid ov-waypoint">
       <article className="story-beat"><div className="story-index">01 <span>DEPLOY</span></div><div className="story-graphic fleet-graphic"><img className="story-photo" src="/images/drone-flight.webp" alt="A small camera drone in flight beneath a sunset sky" loading="lazy"/><div className="graphic-grid"/><span className="mini-uav u1">◢</span><span className="mini-uav u2">◢</span><span className="mini-uav u3">◢</span><i className="graphic-route r1"/><i className="graphic-route r2"/><b>FLEET INITIALISED</b><small>{OVERVIEW.deploy.caption}</small></div><div className="story-copy"><h3>{OVERVIEW.deploy.title[0]}<br />{OVERVIEW.deploy.title[1]}</h3><p>{OVERVIEW.deploy.copy}</p></div></article>
-      <article className="story-beat"><div className="story-index">02 <span>DETECT</span></div><div className="story-graphic spoof-graphic"><div className="graphic-grid"/><i className="expected-path"/><i className="reported-path"/><span className="spoof-aircraft">◢</span><span className="spoof-pulse"/><b>POSITION DIVERGENCE</b><small>{OVERVIEW.detect.caption}</small></div><div className="story-copy"><h3>{OVERVIEW.detect.title[0]}<br />{OVERVIEW.detect.title[1]}</h3><p>{OVERVIEW.detect.copy}</p></div></article>
-      <article className="story-beat"><div className="story-index">03 <span>ADAPT</span></div><div className="story-graphic adapt-graphic"><div className="graphic-grid"/><span className="fleet-node n1">01</span><span className="fleet-node n2">02</span><span className="fleet-node n3">03</span><i className="handoff-line"/><b>CAPACITY-AWARE RESPONSE</b><small>{OVERVIEW.adapt.caption}</small></div><div className="story-copy"><h3>{OVERVIEW.adapt.title[0]}<br />{OVERVIEW.adapt.title[1]}</h3><p>{OVERVIEW.adapt.copy}</p></div></article>
+      <article className="story-beat"><div className="story-index">02 <span>DETECT</span></div><div className="story-graphic spoof-graphic"><DetectIllustration/><b>{OVERVIEW.detect.label}</b><small>{OVERVIEW.detect.caption}</small></div><div className="story-copy"><h3>{OVERVIEW.detect.title[0]}<br />{OVERVIEW.detect.title[1]}</h3><p>{OVERVIEW.detect.copy}</p></div></article>
+      <article className="story-beat"><div className="story-index">03 <span>ADAPT</span></div><div className="story-graphic adapt-graphic"><AdaptIllustration/><b>{OVERVIEW.adapt.label}</b><small>{OVERVIEW.adapt.caption}</small></div><div className="story-copy"><h3>{OVERVIEW.adapt.title[0]}<br />{OVERVIEW.adapt.title[1]}</h3><p>{OVERVIEW.adapt.copy}</p></div></article>
     </section>
     {gap}
     <section className="overview-cta ov-waypoint sec"><div><span className="eyebrow">ENTER THE SYSTEM</span><h2>A real simulation.<br /><em>A live operational view.</em></h2></div><div><p>{OVERVIEW.cta}</p><button className="button-primary" onClick={onCreate}>OPEN MISSION CONTROL <ArrowRight size={15} /></button></div><div className="cta-glow" /></section>

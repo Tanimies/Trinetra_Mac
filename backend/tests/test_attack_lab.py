@@ -34,7 +34,7 @@ def test_limits_expose_shared_schema_presets_and_no_execution(general_client):
     client, _ = general_client
     limits = client.get("/api/attack-lab/limits").json()
     assert limits["name"] == "Attack Lab" and limits["executes"] is False
-    assert {item["type"] for item in limits["types"]} == {"offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency"}
+    assert {item["type"] for item in limits["types"]} == {"offset", "jump", "drift", "freeze", "noise", "velocity_inconsistency", "consistent_drift", "intermittent_loss"}
     assert [item["id"] for item in limits["presets"]] == ["baseline", "slow_drift", "rapid_jump", "strong_offset", "noise_burst", "paired_drift"]
     assert [item["label"] for item in limits["presets"]][:5] == ["Baseline (no attack)", "Slow drift", "Rapid jump", "Strong offset", "Noise burst"]
     assert all(item["does"] and item["useful"] for item in limits["presets"])
@@ -178,7 +178,9 @@ def test_mission_picker_lists_schema_2_versions_with_deployed_latest_and_hidden_
     assert (newest["id"], newest["latest"], newest["deployed"], newest["superseded"], newest["in_mission_control"]) == (second, True, False, False, False)
     assert (oldest["id"], oldest["latest"], oldest["deployed"], oldest["superseded"], oldest["in_mission_control"]) == (first, False, True, True, True)
     assert oldest["deployed_at"] and newest["deployed_at"] is None
-    assert newest["aircraft"] == [{"uav_id": "px4-1", "role": "primary", "reassignable": True, "duration_s": newest["estimated_duration_s"]}]
+    assert newest["aircraft"] == [{"uav_id": "px4-1", "role": "primary", "reassignable": True, "duration_s": newest["estimated_duration_s"],
+                                   "route_end_s": newest["aircraft"][0]["route_end_s"]}]
+    assert newest["aircraft"][0]["route_end_s"] > newest["estimated_duration_s"]      # take-off and climb come before the route
     assert newest["area_summary"].startswith(("circle", "polygon")) and newest["estimated_duration_s"] > 0
     assert [item["id"] for item in newest["presets"]["hidden"]] == ["paired_drift"]
     assert "second aircraft" in newest["presets"]["hidden"][0]["reason"]
@@ -349,3 +351,15 @@ def test_missing_results_table_degrades_clearly_instead_of_failing_edit_or_delet
     assert client.delete(f"/api/attack-lab/experiments/{record['id']}").status_code == 204
     with pytest.raises(RuntimeError, match="experiment_results"):
         database.save_experiment_result(record["id"], {"x": 1})
+
+
+def test_the_attack_window_is_checked_on_the_attack_clock_which_includes_take_off(general_client, flight):
+    """Regression: an attack that ends after the route's flying time but before the route ends (take-off and climb come first) must be accepted."""
+    client, _ = general_client
+    scenario_id, version_id = saved_plan(client)
+    row = next(item for item in client.get("/api/attack-lab/missions").json()["missions"] if item["scenario_id"] == scenario_id)["versions"][0]["aircraft"][0]
+    flying, end = row["duration_s"], row["route_end_s"]
+    assert end - flying > 5
+    post = lambda ends_at: client.post("/api/attack-lab/experiments", json=experiment(scenario_id, version_id, config={"attacks": [{**ATTACK, "start_s": 20, "duration_s": round(ends_at - 20, 1)}]}))
+    assert post(end - 2).status_code == 201
+    assert "attack_outside_route" in issues(post(end + 2))

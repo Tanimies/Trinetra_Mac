@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Circle, Loader2, XCircle } from 'lucide-react'
-import { api, type RestartJob } from '../services/api'
+import { api, type CapacityAssessment, type RestartJob } from '../services/api'
 import { ConfirmDialog } from './ConfirmDialog'
 import './mc-actions.css'
 
@@ -33,6 +33,23 @@ const stepIcon = (status: string) => status === 'ok' ? <CheckCircle2 size={13}/>
 const STEP_WORD: Record<string, string> = { ok: 'DONE', failed: 'FAILED', running: 'RUNNING', skipped: 'NOT RUN', pending: 'WAITING' }
 const AIRCRAFT_WORD: Record<string, string> = { starting: 'STARTING', telemetry_ok: 'TELEMETRY OK', pose_ok: 'POSE OK', ready: 'READY', failed: 'FAILED' }
 
+const gb = (mb: number | null) => (mb === null ? 'unknown' : `${(mb / 1024).toFixed(1)} GB`)
+
+/** The capacity guard's answer in plain words: how many aircraft, the measured maximum, and how much memory Windows has free. It never blocks the start. */
+export function CapacityNote({ capacity, failed, count }: { capacity: CapacityAssessment | null; failed: boolean; count: number }) {
+  if (failed) return <p className="restart-capacity warn" role="status">Capacity check: the backend could not say how much memory is free, so nothing is known about whether {count} aircraft fit. You can still start.</p>
+  if (!capacity) return <p className="restart-capacity" role="status">Capacity check: reading the free memory…</p>
+  const word = capacity.level === 'ok' ? 'fine' : capacity.level === 'warn' ? 'caution' : 'over the safe limit'
+  return <div className={`restart-capacity ${capacity.level}`} role={capacity.level === 'ok' ? 'status' : 'alert'} aria-label="Capacity check">
+    <b>Capacity check: {word}</b>
+    <span>{capacity.requested} aircraft to start · measured safe maximum on this computer: {capacity.safe_maximum} · Windows has {gb(capacity.host_free_mb)} free of {gb(capacity.host_total_mb)}
+      {capacity.estimated_needed_mb > 0 ? ` · the simulation needs about ${gb(capacity.estimated_needed_mb)}` : ''}</span>
+    {capacity.reasons.map(reason => <span key={reason}>{reason}</span>)}
+    {capacity.advice && <small>{capacity.advice}</small>}
+    <small>This check only advises: you can still start.</small>
+  </div>
+}
+
 /**
  * Restart at mission start / Switch and restart at the new start: the confirmation, then the step table of the backend job
  * (GET /api/mission-control/restart/{id}), then the result, or the failed step with its reason and a Retry. It never leaves the user on "Restarting".
@@ -46,6 +63,16 @@ export function RestartDialog({ deploymentId, missionLabel, purpose, resumeJob =
   const [phase, setPhase] = useState<'confirm' | 'working'>(resumeJob ? 'working' : 'confirm')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [capacity, setCapacity] = useState<CapacityAssessment | null>(null)
+  const [capacityFailed, setCapacityFailed] = useState(false)
+  // What the capacity guard says about starting this many simulated aircraft on this computer, shown BEFORE anything is started (it only advises).
+  const toStart = missionAircraft ?? null
+  useEffect(() => {
+    if (phase !== 'confirm' || toStart === null) return
+    let stopped = false
+    void Promise.resolve().then(() => api.fleetCapacity(toStart)).then(value => { if (!stopped) setCapacity(value) }).catch(() => { if (!stopped) setCapacityFailed(true) })
+    return () => { stopped = true }
+  }, [phase, toStart])
   const reported = useRef<string | null>(null)
   const succeededRef = useRef(onSucceeded)
   succeededRef.current = onSucceeded
@@ -107,6 +134,7 @@ export function RestartDialog({ deploymentId, missionLabel, purpose, resumeJob =
       <p>{purpose === 'switch' ? SWITCH_TEXT : RESTART_TEXT}</p>
       <p>Simulation only: nothing is armed or flown, and no take-off or mission command is sent.</p>
       {aircraftNote && <p className="restart-count-note" role="note">{aircraftNote}</p>}
+      {toStart !== null && <CapacityNote capacity={capacity} failed={capacityFailed} count={toStart}/>}
       {error && <div className="mc-exec-error" role="alert"><AlertTriangle size={13}/>{error}</div>}
       <div className="mc-exec-confirm-actions">
         <button type="button" className="button-primary" disabled={busy} onClick={() => void begin()}>{busy ? 'STARTING…' : purpose === 'switch' ? 'SWITCH AND RESTART' : 'RESTART NOW'}</button>

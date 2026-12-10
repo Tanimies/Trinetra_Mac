@@ -108,6 +108,9 @@ MP_GEODESIC_ABOVE_M = env_int("TRINETRA_MP_GEODESIC_ABOVE_M", 20_000, 1000, 100_
 # CPU and memory). LIGHT: run the server with a trimmed plugin list (no rendering sensor system, no camera plugins) for x500 multicopters; set 0 for PX4's stock config.
 GAZEBO_GUI = env_bool("TRINETRA_GAZEBO_GUI", False)
 GAZEBO_LIGHT_CONFIG = env_bool("TRINETRA_GAZEBO_LIGHT", True)
+# Threads for the numeric libraries (scikit-learn/OpenMP, BLAS) inside the backend. The default 1 is faster here: the threat model scores about 30 rows per aircraft, where one
+# thread took about 19 ms and all eight about 100 ms on average (and competed with the simulator for cores). 0 leaves the libraries' own default.
+NUMERIC_THREADS = env_int("TRINETRA_NUMERIC_THREADS", 1, 0, 64)
 LONG_RANGE_PROFILE_ENABLED = env_bool("TRINETRA_LONG_RANGE_PROFILE", True)
 LONG_RANGE_ACCEL_MPS2 = env_int("TRINETRA_LONG_RANGE_ACCEL_MPS2", 10, 1, 30)
 LONG_RANGE_TILT_DEG = env_int("TRINETRA_LONG_RANGE_TILT_DEG", 60, 20, 85)

@@ -76,7 +76,7 @@ export interface AttackLimits {
 }
 
 /** Mission picker rows from GET /api/attack-lab/missions: saved schema-2 scenarios and their versions. */
-export interface PickerAircraft { uav_id: string; role: string | null; reassignable: boolean; duration_s: number | null }
+export interface PickerAircraft { uav_id: string; role: string | null; reassignable: boolean; duration_s: number | null; route_end_s?: number | null }
 export interface PickerVersion {
   id: string; version_number: number; config_hash: string; created_at: string
   latest: boolean; superseded: boolean; deployed: boolean; deployed_at: string | null; in_mission_control: boolean
@@ -112,6 +112,11 @@ export interface ExperimentInput {
   status: 'draft' | 'ready' | 'implemented'
 }
 export interface Experiment extends ExperimentInput {
+  /** What is happening now: ready, armed (waiting for a flight or its start), running, completed. */
+  run?: { state: 'ready' | 'armed' | 'running' | 'completed'; remaining_s?: number; starts_in_s?: number | null; in_flight?: boolean }
+  /** The backend's plain answer to Implement or Re-arm. */
+  message?: string
+
   id: string
   owner_user_id: string
   config_hash: string
@@ -294,3 +299,9 @@ export const THREAT_MONITOR_STATES: { state: string; text: string }[] = [
   { state: 'Link lost', text: 'No telemetry from the aircraft. It is marked STALE with the age of the last assessment, and that number is not updated.' },
 ]
 export const THREAT_MONITOR_START_STEPS = 'To get a live assessment: save a mission in Scenario Lab, deploy it to Mission Control, make sure the simulated fleet is verified, then press START IN SIMULATION in Mission Control. The Threat Monitor switches from "Waiting for a flight" to collecting data (about 10 s) and then to live scores. Attack Lab experiments are not run yet, so no attack is applied to a live flight.'
+
+/** An attack that is on right now (GET /api/attack-lab/active): used for the "Reported GPS" marker and the mission screen. */
+export interface ActiveAttack {
+  aircraft_id: string; type: string; label: string; experiment_id: string
+  offset_east_m: number; offset_north_m: number; offset_m: number; remaining_s: number; flight_time_s: number
+}

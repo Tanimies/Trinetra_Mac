@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Circle, CircleDot, Home, Pause, Play, PlayCircle, PlaneLanding, RotateCcw, XCircle } from 'lucide-react'
-import { FleetRuns } from './FleetRuns'
+import { AlertTriangle, CheckCircle2, Circle, CircleDot, Home, Pause, Play, PlayCircle, PlaneLanding, XCircle } from 'lucide-react'
 import { api, type ExecutionEvent, type ExecutionPreflight, type ExecutionView } from '../services/api'
 import type { MissionDeployment } from '../services/auth'
-import { isLegacyDeployment, landState, routeSummary, type AircraftRow } from './missionControlModel'
+import { isLegacyDeployment, landState, type AircraftRow } from './missionControlModel'
 import { ConfirmDialog } from './ConfirmDialog'
 import './mc-actions.css'
 
@@ -12,8 +11,12 @@ type Props = {
   rows: AircraftRow[]
   /** New backend execution events (each delivered once), for the flight log. */
   onEvents?: (events: ExecutionEvent[]) => void
-  /** Opens the restart dialog (owned by the page, shared with the location notice and the switch banner). */
-  onRestart?: () => void
+  /** The aircraft whose run the panel shows and controls: the one selected on the page. Without it the panel follows the primary's run. */
+  selectedAircraftId?: string | null
+  /** The runs of all aircraft (see useFleetRuns), null until they are known. With more than one run the panel shows the selected aircraft's own run. */
+  runs?: ExecutionView[] | null
+  /** Called after a command, so the page reads the runs again at once. */
+  onChanged?: () => void
   activePollMs?: number
   idlePollMs?: number
 }
@@ -36,12 +39,13 @@ const errorText = (cause: unknown, fallback: string) => {
 }
 
 /**
- * The "Deployed mission" panel: real stages (deployed, uploaded to PX4, executing, final state) and the simulation
- * controls. Everything shown comes from the backend execution record; the buttons call fixed endpoints only.
+ * The "Deployed mission" panel: real stages (deployed, uploaded to PX4, executing, final state) and the run controls of the selected aircraft.
+ * Everything shown comes from the backend execution record; the buttons call fixed endpoints only.
  * A control that is unavailable stays visible, disabled, with the backend's reason beside it.
+ * The panel is as tall as the map beside it; its content scrolls inside it (see mission-control-layout.css), it never grows the row.
  */
-export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, activePollMs = 1500, idlePollMs = 6000 }: Props) {
-  const [execution, setExecution] = useState<ExecutionView | null>(null)
+export function MissionExecutionPanel({ deployment, rows, onEvents, selectedAircraftId = null, runs = null, onChanged, activePollMs = 3000, idlePollMs = 6000 }: Props) {
+  const [latest, setLatest] = useState<ExecutionView | null>(null)
   const [preflight, setPreflight] = useState<ExecutionPreflight | null>(null)
   const [preflightError, setPreflightError] = useState('')
   const [confirming, setConfirming] = useState(false)
@@ -58,8 +62,11 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
   onEventsRef.current = onEvents
   const deploymentId = deployment?.id ?? null
   const legacy = isLegacyDeployment(deployment)
+  const followSelected = Boolean(selectedAircraftId && runs && runs.length > 0)
+  const execution: ExecutionView | null = followSelected ? runs!.find(item => item.aircraft_id === selectedAircraftId) ?? null : latest       // null: the selected aircraft has no run
   const mine = execution && deploymentId && execution.deployment_id === deploymentId ? execution : null
-  const active = Boolean(execution?.active)
+  const otherActive = Boolean(latest?.active && deploymentId && latest.deployment_id !== deploymentId)
+  const active = Boolean(latest?.active || runs?.some(item => item.active))                   // any run at all: Start is blocked while one is in progress
 
   const loadEvents = useCallback(async (current: ExecutionView) => {
     if (lastEventId.current.execution !== current.id) lastEventId.current = { execution: current.id, id: 0 }
@@ -71,11 +78,11 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
   }, [])
 
   const loadExecution = useCallback(async () => {
-    const latest = await api.latestExecution()
-    setExecution(latest)
+    const newest = await api.latestExecution()
+    setLatest(newest)
     setLoaded(true)
-    if (latest) await loadEvents(latest).catch(() => undefined)
-    return latest
+    if (newest) await loadEvents(newest).catch(() => undefined)
+    return newest
   }, [loadEvents])
 
   const loadPreflight = useCallback(async () => {
@@ -90,16 +97,19 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
     }
   }, [deploymentId])
 
-  // The run is read from the backend: every 1.5 s while one is active, slowly otherwise.
+  // The run is read from the backend: every 3 s while one is active, slowly otherwise, and not at all while the tab is hidden.
   useEffect(() => {
     let stopped = false
     let timer: number | undefined
     const tick = async () => {
-      const latest = await loadExecution().catch(() => null)
-      if (!stopped) timer = window.setTimeout(tick, latest?.active ? activePollMs : idlePollMs)
+      // nobody is looking at a hidden tab: no request until it is shown again (the visibility handler below reads at once)
+      const newest = typeof document !== 'undefined' && document.hidden ? null : await loadExecution().catch(() => null)
+      if (!stopped) timer = window.setTimeout(tick, newest?.active ? activePollMs : idlePollMs)
     }
+    const onVisible = () => { if (!document.hidden && !stopped) { if (timer !== undefined) window.clearTimeout(timer); void tick() } }
+    document.addEventListener('visibilitychange', onVisible)
     void tick()
-    return () => { stopped = true; if (timer !== undefined) window.clearTimeout(timer) }
+    return () => { stopped = true; document.removeEventListener('visibilitychange', onVisible); if (timer !== undefined) window.clearTimeout(timer) }
   }, [loadExecution, activePollMs, idlePollMs])
 
   // How many Attack Lab experiments are armed for the deployed version (a count only: the schedule stays hidden until the run ends).
@@ -128,8 +138,9 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
     setBusy('start'); setError('')
     try {
       const started = await api.startExecution(deploymentId)
-      setExecution(started); setConfirming(false)
+      setLatest(started); setConfirming(false)
       await loadEvents(started).catch(() => undefined)
+      onChanged?.()
     } catch (cause) {
       setError(errorText(cause, 'The simulation did not start.'))
       await Promise.all([loadPreflight(), loadExecution().catch(() => null)])
@@ -141,16 +152,17 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
     setBusy(command); setError('')
     try {
       const next = command === 'pause' ? await api.pauseExecution(execution.id) : command === 'resume' ? await api.resumeExecution(execution.id) : await api.abortExecution(execution.id)
-      setExecution(next)
+      setLatest(current => (current && current.id === next.id ? next : current))
       await loadEvents(next).catch(() => undefined)
+      onChanged?.()
     } catch (cause) {
       setError(errorText(cause, `The ${command} request failed.`))
       await loadExecution().catch(() => null)
     } finally { setBusy('') }
   }
 
-  // Land here: the aircraft this run flew (or the primary one), judged from live telemetry; the backend checks it again.
-  const target = rows.find(row => row.id === execution?.aircraft_id) ?? rows.find(row => row.plan?.role === 'primary') ?? rows[0] ?? null
+  // Land here: the selected aircraft (or the one this run flew, or the primary), judged from live telemetry; the backend checks it again.
+  const target = rows.find(row => row.id === (selectedAircraftId ?? execution?.aircraft_id)) ?? rows.find(row => row.id === execution?.aircraft_id) ?? rows.find(row => row.plan?.role === 'primary') ?? rows[0] ?? null
   const land = landState(target, execution)
   const armedOnGroundAfterRun = Boolean(execution && !execution.active && land.armedOnGround)
   const landNow = async () => {
@@ -162,6 +174,7 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
       setLandStartedAt(Date.now())
       setNotice(result.already_landing ? `${target.id} is already landing.` : result.mode === 'ground' ? `${target.id} was armed on the ground: normal disarm sent (not forced).` : `${target.id} is landing at its current position.`)
       await loadExecution().catch(() => null)
+      onChanged?.()
     } catch (cause) {
       setError(errorText(cause, 'The land request failed.'))
     } finally { setBusy('') }
@@ -179,7 +192,7 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
     : ''
 
   const startReason = !deployment ? 'No mission is deployed.'
-    : active ? (mine ? 'A run of this mission is in progress.' : 'A run of another deployment is in progress on this aircraft.')
+    : active ? (otherActive ? 'A run of another deployment is in progress on this aircraft.' : 'A run of this mission is in progress.')
       : preflightError ? preflightError
         : !preflight ? 'Reading the pre-start checks…'
           : preflight.can_start ? ''
@@ -193,15 +206,16 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
     ['Resume', controls ? controls.resume.reason ?? '' : idle],
     ['Abort', controls ? controls.abort.reason ?? '' : idle],
     ['Land here', land.allowed ? '' : land.reason],
-    ['Restart', !deployment ? 'No mission is deployed.' : legacy ? 'This legacy deployment has no mission start.' : onRestart ? '' : 'Restart is not available here.'],
   ] as [string, string][]).filter(([, reason]) => reason)
   const percent = typeof mine?.percent === 'number' ? Math.max(0, Math.min(100, mine.percent)) : 0
   const executingNow = mine?.stage === 'executing'
   const final = mine && !mine.active ? mine.stage : null
 
-  return <section className="panel mc-panel mc-exec" aria-label="Mission status">
-    <div className="panel-heading"><div><span className="eyebrow">MISSION STATUS</span><h3>Deployed mission</h3></div>
+  const several = rows.filter(row => row.plan).length > 1
+  return <section className="panel mc-panel mc-exec" aria-label="Mission status" data-mc-panel="deployed-mission">
+    <div className="panel-heading"><div><span className="eyebrow">MISSION STATUS{several && target ? ` · ${target.id}` : ''}</span><h3>Deployed mission</h3></div>
       {mine && <span className={`mc-exec-state ${mine.state}`} role="status" aria-label="Execution state">{EXECUTION_STATE_LABEL[mine.state] ?? mine.state}</span>}</div>
+    <div className="mc-scroll-host"><div className="mc-scroll" tabIndex={0} aria-label="Deployed mission details">
     {!deployment ? <div className="mc-empty"><Circle size={18}/><span>No deployed mission.</span></div> : <>
       <ol className="mc-lifecycle" aria-label="Mission lifecycle">
         <li className="done"><CheckCircle2 size={13}/>Deployed to Mission Control</li>
@@ -230,10 +244,8 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
         <button type="button" className="button-secondary mc-exec-abort" disabled={!controls?.abort.allowed || busy === 'abort'} onClick={() => void control('abort')}><Home size={13}/> ABORT (RETURN TO LAUNCH)</button>
         <button type="button" className="button-secondary mc-exec-land" disabled={!land.allowed || Boolean(busy)} title={land.allowed ? 'Lands at the current position and disarms' : land.reason}
           onClick={() => { setError(''); setNotice(''); setConfirmingLand(true) }}><PlaneLanding size={13}/> {land.landing ? 'LANDING…' : 'LAND HERE'}</button>
-        <button type="button" className="button-secondary mc-exec-restart" disabled={!deployment || legacy || !onRestart || Boolean(busy)} title="Resets the simulation to the mission start (restarts PX4 and Gazebo); a flight in progress ends"
-          onClick={() => { setError(''); setNotice(''); onRestart?.() }}><RotateCcw size={13}/> RESTART AT MISSION START</button>
       </div>
-      <small className="mc-exec-explain">Abort = return to launch · Land here = land at the current position and disarm · Restart = reset the simulation to the mission start</small>
+      <small className="mc-exec-explain">Abort = return to launch · Land here = land at the current position and disarm. Restart at mission start is in Keep control.</small>
       {landingText && <div className="mc-land-status" role="status" aria-label="Landing status"><PlaneLanding size={13}/>{landingText}</div>}
       {landedAt && <div className="mc-land-status done" role="status" aria-label="Landing status"><CheckCircle2 size={13}/>Landed and disarmed at {landedAt}</div>}
       {armedOnGroundAfterRun && !confirmingLand && <div className="mc-exec-ground" role="status" aria-label="Armed on the ground">
@@ -251,7 +263,6 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
         {error && <div className="mc-exec-error" role="alert"><AlertTriangle size={13}/>{error}</div>}
       </ConfirmDialog>}
       {reasons.length > 0 && <ul className="mc-exec-reasons" aria-label="Why controls are unavailable">{reasons.map(([name, reason]) => <li key={name}><b>{name}</b>{reason}</li>)}</ul>}
-      {deploymentId && <FleetRuns deploymentId={deploymentId}/>}
       {experiments && (experiments.armed > 0 || experiments.run_active) && <small className="mc-note mc-experiments" aria-label="Experiments armed" role="status">
         {experiments.run_active ? `${experiments.experiments_in_run} experiment${experiments.experiments_in_run === 1 ? ' is' : 's are'} running in this flight (simulated GPS fault on the monitor's copy of the data; the schedule stays hidden).`
           : `${experiments.armed} experiment${experiments.armed === 1 ? '' : 's'} armed: ${experiments.armed === 1 ? 'it runs' : 'they run'} automatically when this mission starts.`}</small>}
@@ -275,10 +286,7 @@ export function MissionExecutionPanel({ deployment, rows, onEvents, onRestart, a
       </ConfirmDialog>}
 
       <small className="mc-note">Simulation only: this flies the route in PX4 SITL and Gazebo. Abort returns the simulated aircraft to its launch point.</small>
-      <ul className="mc-mission-rows">{rows.filter(row => row.plan).map(row => <li key={row.id}>
-        <b>{row.id}</b><span>{row.plan?.role ?? 'no role'} · {row.plan?.task_type?.replace(/_/g, ' ') ?? 'no task'}</span>
-        <small>{routeSummary(row.plan)}</small>
-      </li>)}</ul>
     </>}
+    </div></div>
   </section>
 }

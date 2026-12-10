@@ -24,14 +24,18 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 from ..persistence.database import (
-    experiment_results_available, get_mission_execution, list_attack_experiments, list_research_decisions, save_experiment_result,
-    update_experiment_result_payload,
+    active_mission_executions, add_audit_event, experiment_results_available, get_attack_experiment, get_mission_execution, list_attack_experiments,
+    list_research_decisions, save_attack_experiment, save_experiment_result, update_experiment_result_payload,
 )
-from .attacks import AttackConfig, GpsStream, inject
+from .attacks import ATTACK_SPECS, STATELESS_TYPES, AttackConfig, GpsStream, inject
 from .threat_data import HZ
 
 LOGGER = logging.getLogger("trinetra.live_experiments")
 IMPLEMENTED = "implemented"
+COMPLETED = "completed"                              # the injection ran: it does nothing more until the experiment is re-armed
+LATE_START_LEAD_S = 3.0                              # Implement pressed after an attack's start time: it starts this many seconds from now
+LIVE_VIEW_TTL_S = 6.0
+TELEMETRY_MAX_AGE_S = 3.0                                # an "attack active" entry is dropped when the monitor has not refreshed it for this long
 REACTION_TIERS = ("Medium", "High", "Critical")      # the monitor "reacted" at Medium or above (Low is the quiet state)
 ALERT_TIERS = ("High", "Critical")
 HOLD_S = 30.0                                        # the monitor holds the strongest evidence of the last 30 s on screen
@@ -46,6 +50,7 @@ _runs: dict[str, "Run"] = {}
 _reconfigurations: dict[str, list[dict[str, Any]]] = {}      # execution id -> mission-continuity outcomes (Part 6)
 _result_ids: dict[str, list[str]] = {}                    # execution id -> stored run-record ids
 _ticker: dict[str, Any] = {"thread": None}
+_live: dict[str, dict[str, Any]] = {}                     # aircraft -> the attack on it right now (for the map and the mission screen)
 
 
 @dataclass
@@ -73,6 +78,8 @@ class Run:
     reached_t: dict[str, float] = field(default_factory=dict)
     roles: dict[str, str] = field(default_factory=dict)
     closed: bool = False
+    injection_started: set[str] = field(default_factory=set)     # experiment ids whose injection has been audited as started
+    injection_ended: set[str] = field(default_factory=set)
 
 
 def _now() -> datetime:
@@ -132,6 +139,139 @@ def arm_run(execution: dict[str, Any], context: Any, roles: Optional[dict[str, s
     return len(experiments)
 
 
+def _flight_time(aircraft_id: str) -> Optional[float]:
+    """Seconds on the attack clock for one aircraft right now (PX4 GPS time since its first armed 3D-fix sample), or None when it is not flying."""
+    from .. import research_routes
+    store = research_routes.telemetry_store
+    inputs = store.detector_inputs(aircraft_id) if store is not None else None
+    if not inputs or inputs.get("flight_start_t") is None or not inputs.get("gps") or inputs.get("armed_for_seconds") is None:
+        return None
+    if (inputs.get("telemetry_age_seconds") or 0.0) > TELEMETRY_MAX_AGE_S:
+        return None                       # the last sample is old: the simulator stopped, so nothing is flying, whatever the run record still says
+    return float(inputs["gps"][-1][0]) - float(inputs["flight_start_t"])
+
+
+def arm_active(experiment_id: str, context: Any, roles: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Implement was pressed: arm the experiment into the flight that is running NOW for its exact mission version. An attack whose start time has already
+    passed starts LATE_START_LEAD_S from now (same duration). Returns {"running": bool, "shifted": {aircraft: new start}, "message": str}."""
+    record = get_attack_experiment(experiment_id)
+    if record is None:
+        return {"running": False, "shifted": {}, "message": "The experiment no longer exists."}
+    attacks = [AttackConfig.model_validate(item) for item in record["config"].get("attacks", [])]
+    active = active_mission_executions()
+    flying = [run for run in active if run["scenario_version_id"] == record["scenario_version_id"] and _flight_time(run["aircraft_id"]) is not None]
+    if not flying:
+        others = [run for run in active if _flight_time(run["aircraft_id"]) is not None]
+        if any(run["scenario_id"] == record["scenario_id"] for run in others):
+            reason = "A flight of this mission is running on a DIFFERENT saved version than the one this experiment is pinned to, so nothing is injected now. Use Update to latest version."
+        elif others:
+            reason = "A different mission is flying. This experiment is armed and starts with the next flight of its own mission."
+        else:
+            reason = "No flight of this mission is running. Armed: the attack starts automatically when the mission starts."
+        return {"running": False, "shifted": {}, "message": reason}
+    shifted: dict[str, float] = {}
+    adjusted = []
+    for attack in attacks:
+        now_s = _flight_time(attack.target_aircraft or "")
+        if now_s is not None and attack.start_s < now_s + LATE_START_LEAD_S:
+            attack = attack.model_copy(update={"start_s": round(now_s + LATE_START_LEAD_S, 1)})
+            shifted[attack.target_aircraft] = attack.start_s
+        adjusted.append(attack)
+    armed = ArmedExperiment(record["id"], record["name"], record["owner_user_id"], int(record["seed"]), record["config_hash"], adjusted)
+    with _lock:
+        run = next((item for item in _runs.values() if not item.closed and item.deployment_id == flying[0]["deployment_id"]), None)
+        if run is None:
+            run = Run(flying[-1]["id"], flying[0]["deployment_id"], record["scenario_version_id"], context, [], _now(), roles=dict(roles or {}))
+            _runs[run.execution_id] = run
+        run.experiments = [item for item in run.experiments if item.id != armed.id] + [armed]
+        run.injection_started.discard(armed.id)
+        run.injection_ended.discard(armed.id)
+        _start_ticker()
+    missing = sorted({a.target_aircraft for a in adjusted if _flight_time(a.target_aircraft or "") is None})
+    message = "Armed into the running flight." + (f" Start moved to now for {', '.join(sorted(shifted))}." if shifted else "") + (f" {', '.join(missing)} is not flying: its attack waits until it is." if missing else "")
+    return {"running": True, "shifted": shifted, "message": message}
+
+
+def disarm(experiment_id: str, context: Any = None) -> None:
+    """Re-arm or switch off: stop this experiment's injection in any running flight at once."""
+    with _lock:
+        runs = [run for run in _runs.values() if not run.closed]
+        for run in runs:
+            if any(item.id == experiment_id for item in run.experiments):
+                if experiment_id in run.injection_started and experiment_id not in run.injection_ended:
+                    run.injection_ended.add(experiment_id)
+                    _audit_injection("attack_injection_ended", experiment_id, context or run.context, "Stopped by the operator.")
+                run.experiments = [item for item in run.experiments if item.id != experiment_id]
+        _live.clear()
+
+
+def run_state(experiment_id: str, status: str) -> dict[str, Any]:
+    """What the card shows: ready, armed (waiting for a flight or its start time), running, completed."""
+    if status == COMPLETED:
+        return {"state": "completed"}
+    if status != IMPLEMENTED:
+        return {"state": "ready"}
+    with _lock:
+        for run in _runs.values():
+            if run.closed:
+                continue
+            for experiment in run.experiments:
+                if experiment.id != experiment_id:
+                    continue
+                starts, ends = [], []
+                for attack in experiment.attacks:
+                    now_s = run.reached_t.get(attack.target_aircraft or "")
+                    if now_s is None:
+                        continue
+                    if attack.start_s <= now_s < attack.end_s:
+                        ends.append(attack.end_s - now_s)
+                    elif now_s < attack.start_s:
+                        starts.append(attack.start_s - now_s)
+                if ends:
+                    return {"state": "running", "remaining_s": round(max(ends))}
+                return {"state": "armed", "starts_in_s": round(min(starts)) if starts else None, "in_flight": True}
+    return {"state": "armed", "starts_in_s": None, "in_flight": False}
+
+
+def active_attacks() -> list[dict[str, Any]]:
+    """The attacks that are on right now, one entry per aircraft (never anything about attacks that have not started)."""
+    now = time.monotonic()
+    with _lock:
+        for aircraft in [key for key, value in _live.items() if now - value["at"] > LIVE_VIEW_TTL_S or value["remaining_s"] - (now - value["at"]) <= 0]:
+            _live.pop(aircraft, None)
+        return [{**{k: v for k, v in value.items() if k != "at"}, "remaining_s": round(value["remaining_s"] - (now - value["at"]))} for _key, value in sorted(_live.items())]
+
+
+def _audit_injection(action: str, experiment_id: str, context: Any, reason: str, metadata: Optional[dict[str, Any]] = None) -> None:
+    user = getattr(context, "user", None)
+    try:
+        add_audit_event(action=action, outcome="success", reason=reason, request_id=f"live-{experiment_id[:12]}", actor_id=getattr(user, "id", None),
+                        actor_name=getattr(user, "full_name", None), target_type="attack_experiment", target_id=experiment_id, metadata={"simulation_only": True, **(metadata or {})})
+    except Exception:  # noqa: BLE001 - the audit write must never stop the monitor
+        LOGGER.exception("injection audit failed")
+
+
+def _finish_experiment(experiment_id: str) -> None:
+    record = get_attack_experiment(experiment_id)
+    if record is not None and record["status"] == IMPLEMENTED:
+        save_attack_experiment(record["owner_user_id"], record["name"], record["scenario_id"], record["scenario_version_id"], record["preset_id"],
+                               record["seed"], COMPLETED, record["config"], experiment_id=experiment_id)
+
+
+def _track(run: "Run") -> None:
+    """Audit the start and the end of every injection and mark a finished experiment completed."""
+    for experiment in list(run.experiments):
+        times = [(attack, run.reached_t.get(attack.target_aircraft or "")) for attack in experiment.attacks]
+        if experiment.id not in run.injection_started and any(now_s is not None and now_s >= attack.start_s for attack, now_s in times):
+            run.injection_started.add(experiment.id)
+            _audit_injection("attack_injection_started", experiment.id, run.context, f"Injection started: {experiment.name}"[:200],
+                             {"attacks": [{"aircraft": a.target_aircraft, "type": a.type, "start_s": a.start_s, "duration_s": a.duration_s} for a in experiment.attacks]})
+        if experiment.id in run.injection_started and experiment.id not in run.injection_ended and all(now_s is not None and now_s >= attack.end_s for attack, now_s in times):
+            run.injection_ended.add(experiment.id)
+            _audit_injection("attack_injection_ended", experiment.id, run.context, f"Injection finished: {experiment.name}"[:200])
+            _finish_experiment(experiment.id)
+
+
 def _start_ticker() -> None:
     thread = _ticker.get("thread")
     if thread is not None and thread.is_alive():
@@ -151,8 +291,10 @@ def _tick_loop() -> None:
         for run in runs:
             try:
                 research_routes.live_payload(run.context)       # computes (and so observes) at most once per interval
-                execution = get_mission_execution(run.execution_id)
-                if execution is None or execution.get("finished_at"):
+                _track(run)
+                # the flight is over only when NO aircraft of the deployment is still flying (a handed-over primary ends its own run early)
+                if not any(item["deployment_id"] == run.deployment_id for item in active_mission_executions()):
+                    execution = get_mission_execution(run.execution_id)
                     close_run(run.execution_id, (execution or {}).get("reason") or (execution or {}).get("state") or "ended")
             except Exception:      # the runner must never take the monitor down
                 LOGGER.exception("live experiment tick failed")
@@ -175,14 +317,16 @@ def apply_to_window(aircraft_id: str, t: np.ndarray, position: np.ndarray, veloc
         runs = [run for run in _runs.values() if not run.closed]
     if not runs:
         return position, velocity, False
+    true_position = position[-1].copy()
     position, velocity = position.copy(), velocity.copy()
     active_last = False
+    on_now: list[tuple[AttackConfig, str, str]] = []
     for run in runs:
         run.reached_t[aircraft_id] = max(run.reached_t.get(aircraft_id, 0.0), float(t[-1]))
         for experiment in run.experiments:
-            stateless = [attack if (attack.target_aircraft == aircraft_id and attack.type in ("offset", "jump", "drift", "velocity_inconsistency"))
+            stateless = [attack if (attack.target_aircraft == aircraft_id and attack.type in STATELESS_TYPES)
                          else AttackConfig(target_aircraft=attack.target_aircraft, **_NOOP) for attack in experiment.attacks]
-            if any(attack.target_aircraft == aircraft_id and attack.type in ("offset", "jump", "drift", "velocity_inconsistency") for attack in experiment.attacks):
+            if any(attack.target_aircraft == aircraft_id and attack.type in STATELESS_TYPES for attack in experiment.attacks):
                 out = inject(GpsStream(t, position, velocity), stateless, experiment.seed).stream
                 position, velocity = out.position, out.velocity
             for index, attack in enumerate(experiment.attacks):
@@ -205,6 +349,16 @@ def apply_to_window(aircraft_id: str, t: np.ndarray, position: np.ndarray, veloc
                     noise[:, 2] = 0.0
                     position[mask] += noise
             active_last = active_last or any(attack.target_aircraft == aircraft_id and attack.start_s <= float(t[-1]) < attack.end_s for attack in experiment.attacks)
+            on_now += [(attack, experiment.id, experiment.name) for attack in experiment.attacks if attack.target_aircraft == aircraft_id and attack.start_s <= float(t[-1]) < attack.end_s]
+    with _lock:
+        if on_now:
+            attack, experiment_id, _name = on_now[0]
+            offset = position[-1] - true_position
+            _live[aircraft_id] = {"aircraft_id": aircraft_id, "type": attack.type, "label": ATTACK_SPECS[attack.type].label, "experiment_id": experiment_id,
+                                  "offset_east_m": round(float(offset[0]), 1), "offset_north_m": round(float(offset[1]), 1), "offset_m": round(float(np.hypot(offset[0], offset[1])), 1),
+                                  "remaining_s": max(item.end_s for item, _i, _n in on_now) - float(t[-1]), "flight_time_s": round(float(t[-1]), 1), "at": time.monotonic()}
+        else:
+            _live.pop(aircraft_id, None)
     return position, velocity, active_last
 
 
@@ -322,6 +476,15 @@ def close_run(execution_id: str, reason: str) -> list[dict[str, Any]]:
             return []
         run.closed = True
     ended_at = _now()
+    try:
+        _track(run)
+        for experiment in run.experiments:     # the flight ended while an injection was on: it is over
+            if experiment.id in run.injection_started and experiment.id not in run.injection_ended:
+                run.injection_ended.add(experiment.id)
+                _audit_injection("attack_injection_ended", experiment.id, run.context, f"The flight ended ({reason})."[:200])
+                _finish_experiment(experiment.id)
+    except Exception:      # the run record is still written
+        LOGGER.exception("could not finish the injections of run %s", execution_id)
     saved = []
     for experiment in run.experiments:
         try:
@@ -332,6 +495,7 @@ def close_run(execution_id: str, reason: str) -> list[dict[str, Any]]:
             LOGGER.exception("could not store the run record of %s", experiment.id)
     with _lock:
         _runs.pop(execution_id, None)
+        _live.clear()
     return saved
 
 
@@ -356,5 +520,6 @@ def close_all(reason: str) -> None:
 def reset_for_tests() -> None:
     with _lock:
         _runs.clear()
+        _live.clear()
         _reconfigurations.clear()
         _result_ids.clear()

@@ -112,6 +112,8 @@ def test_handover_aborts_the_threatened_aircraft_and_starts_the_standby_on_its_o
     client, _ = general_client
     sim.state["vehicles"].append(vehicle(id="px4-2", system_id=2))
     monkeypatch.setattr(response_routes, "check_handover", lambda decision, context: None)         # the battery rule has its own tests
+    from app import operator_control
+    monkeypatch.setattr(operator_control, "_await_executing", lambda run_id, seconds=0: (True, "executing", ""))     # the simulator here does not advance by itself
     deployment_id = deployed_roles(client, ["primary", "standby"], "Handover plan")
     first = start(client, deployment_id).json()
     sim.fly(0)
@@ -121,7 +123,7 @@ def test_handover_aborts_the_threatened_aircraft_and_starts_the_standby_on_its_o
     assert client.post("/api/research/responses", json={"aircraft_id": "px4-1", "action": "handover_to_standby", "confirm": True}).status_code == 422     # needs a candidate
     done = client.post("/api/research/responses", json={"aircraft_id": "px4-1", "action": "handover_to_standby", "candidate": "px4-2", "confirm": True})
     assert done.status_code == 200, done.text
-    assert "started its own planned route as the new primary" in done.json()["message"] and done.json()["decision"]["handover_candidate"] == "px4-2"
+    assert "took over px4-1's route" in done.json()["message"] and "as primary" in done.json()["message"] and done.json()["decision"]["handover_candidate"] == "px4-2"
     sim.advance(3, instance=0)
     assert client.get(f"/api/mission-control/executions/{first['id']}").json()["state"] in ("returning", "aborted")
     assert sorted(sim.runs) == [0, 1]                                                                 # the standby really got a run
@@ -137,7 +139,7 @@ def test_handover_refuses_a_standby_that_is_not_ready_before_commanding_anything
     start(client, deployment_id)
     sim.fly(0)
     rows = options(client)
-    assert rows["handover_to_standby"]["enabled"] is False and "battery 20% is below" in rows["handover_to_standby"]["reason"]
+    assert rows["handover_to_standby"]["enabled"] is False and "battery is 20%, below the 40% minimum" in rows["handover_to_standby"]["reason"]
     refused = client.post("/api/research/responses", json={"aircraft_id": "px4-1", "action": "handover_to_standby", "candidate": "px4-2", "confirm": True})
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "candidate_not_eligible"
     assert sorted(sim.runs) == [0]                                                                    # nothing was started and px4-1 was not aborted
@@ -151,7 +153,7 @@ def test_switch_primary_swaps_roles_without_any_command(general_client, sim, wit
     sim.state["vehicles"][1]["armed"] = True                                                          # the decoy is now airborne
     sim.fly(0)
     rows = options(client)
-    assert rows["switch_primary"]["enabled"] is True and rows["handover_to_standby"]["enabled"] is False
+    assert rows["switch_primary"]["enabled"] is True and rows["handover_to_standby"]["enabled"] is True      # the same hand-over as Reassign: a flying decoy can take the route too
     before = len(sim.calls)
     done = client.post("/api/research/responses", json={"aircraft_id": "px4-1", "action": "switch_primary", "candidate": "px4-2", "confirm": True})
     assert done.status_code == 200 and "px4-2 is now the primary" in done.json()["message"]

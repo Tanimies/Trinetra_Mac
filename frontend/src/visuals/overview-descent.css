@@ -16,7 +16,7 @@
 @media (max-width: 900px) { .overview-page .hero-content { padding: var(--sp-6) var(--sp-4); } }
 
 /* every section on the same container and left edge */
-.overview-page .overview-fleet, .overview-page .story-intro, .overview-page .story-grid {
+.overview-page .story-intro, .overview-page .story-grid {
   width: min(var(--page-width), calc(100% - 2 * var(--page-gutter))); max-width: none; margin-inline: auto; padding-inline: 0; position: relative; }
 .overview-page .story-grid { padding-bottom: 0; align-items: stretch; gap: var(--sp-5); }
 .overview-page .story-beat { display: flex; flex-direction: column; background: var(--surface-1); border: 1px solid var(--border-1); border-radius: var(--card-radius); padding: var(--card-pad); }
@@ -26,22 +26,12 @@
 .overview-page .overview-cta { width: 100%; padding-inline: max(var(--page-gutter), calc((100% - var(--page-width)) / 2)); }
 @media (max-width: 900px) { .overview-page .overview-cta { grid-template-columns: 1fr; } .overview-page .story-grid { grid-template-columns: 1fr; } }
 
-/* fleet strip */
-.fleet-strip ul { list-style: none; margin: var(--sp-3) 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--sp-3); }
-.fleet-tile { display: grid; gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); background: var(--surface-1); border: 1px solid var(--border-1); border-radius: var(--card-radius); font-size: 12px; }
-.fleet-tile b { font-size: 14px; }
-.fleet-tile.status-connected { border-left: 3px solid var(--status-ok); }
-.fleet-tile.status-stale { border-left: 3px solid var(--status-warn); }
-.fleet-tile.status-disconnected { border-left: 3px solid var(--status-bad); }
-.fleet-status, .fleet-battery { color: var(--text-2); }
-.fleet-strip .skeleton-row { grid-template-columns: repeat(3, 1fr); margin-top: var(--sp-3); }
-.fleet-strip .skeleton { height: 76px; }
-
 /* elevation readout (scenic, not telemetry), flight path that follows the scroll, waypoint markers */
-.altitude-readout { position: fixed; right: var(--sp-4); top: 50%; z-index: 20; transform: translateY(-50%); display: grid; justify-items: end; gap: 2px; padding: var(--sp-3) var(--sp-4); background: rgba(5, 13, 23, .86); border: 1px solid rgba(140, 180, 210, .35); border-radius: 2px; color: #e6eff6; font: 500 11px var(--mono, monospace); letter-spacing: .08em; min-width: 132px; pointer-events: none; font-variant-numeric: tabular-nums; contain: layout paint style; }
+.altitude-readout { position: fixed; right: var(--sp-2); top: 50%; z-index: 20; transform: translateY(-50%); display: grid; justify-items: end; gap: 2px; width: 108px; box-sizing: border-box; padding: var(--sp-2) var(--sp-3); background: rgba(5, 13, 23, .86); border: 1px solid rgba(140, 180, 210, .35); border-radius: 2px; color: #e6eff6; font: 500 11px var(--mono, monospace); letter-spacing: .08em; pointer-events: none; font-variant-numeric: tabular-nums; contain: layout paint style; opacity: 1; visibility: visible; transition: opacity .2s ease, visibility 0s linear 0s; }
+.altitude-readout.is-clear { opacity: 0; visibility: hidden; transition: opacity .2s ease, visibility 0s linear .2s; }
 .altitude-readout small { font-size: 9px; letter-spacing: .18em; color: #9fb3c3; }
-.altitude-readout .elevation-value { font-size: 20px; letter-spacing: .02em; color: #eaf4fa; }
-.altitude-readout em { font-style: normal; font-size: 8.5px; letter-spacing: .06em; color: #9fb3c3; text-transform: none; max-width: 150px; text-align: right; line-height: 1.35; margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(140, 180, 210, .25); }
+.altitude-readout .elevation-value { font-size: 18px; letter-spacing: .02em; color: #eaf4fa; }
+.altitude-readout em { font-style: normal; font-size: 8.5px; letter-spacing: .06em; color: #9fb3c3; text-transform: none; max-width: 86px; text-align: right; line-height: 1.35; margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(140, 180, 210, .25); }
 .elevation-bar { display: block; width: 100%; height: 2px; margin-top: var(--sp-2); background: rgba(160, 190, 210, .22); overflow: hidden; }
 .elevation-bar i { display: block; width: 100%; height: 100%; background: #67e8f9; transform-origin: left center; transform: scaleX(0); will-change: transform; }
 .flight-path { position: absolute; top: 0; bottom: 0; left: max(10px, calc((100% - var(--page-width)) / 2 - 28px)); width: 1px; z-index: 1; pointer-events: none;
@@ -49,7 +39,7 @@
 .ov-waypoint::before { content: ''; position: absolute; left: -33px; top: var(--sp-10); width: 9px; height: 9px; border-radius: 0; background: #8fb4cc; box-shadow: 0 0 0 3px rgba(143, 180, 204, .2); }
 .visuals-static .flight-path, .visuals-static .ov-waypoint::before { display: none; }
 @media (max-width: 1260px) { .flight-path { left: 6px; } .ov-waypoint::before { display: none; } }
-@media (max-width: 900px) { .altitude-readout { top: auto; bottom: 84px; right: var(--sp-3); transform: none; min-width: 0; padding: var(--sp-2) var(--sp-3); } .altitude-readout em { display: none; } }
+@media (max-width: 900px) { .altitude-readout { top: auto; bottom: 84px; right: var(--sp-2); transform: none; width: auto; min-width: 0; padding: var(--sp-2) var(--sp-3); } .altitude-readout em { display: none; } }
 
 /* the UAV section: the photograph as a real foreground picture, about a full viewport tall */
 .uav-bay { position: relative; z-index: 1; min-height: 100vh; min-height: 100svh; margin: 0; padding: 0; overflow: hidden; display: flex; align-items: center; background: #cfd9e3; border-top: 1px solid rgba(140, 180, 210, .35); }
@@ -78,5 +68,52 @@
 }
 
 /* panels sit on solid dark surfaces over the footage */
-.overview-page .story-intro, .overview-page .overview-fleet { background: rgba(5, 13, 23, .84); border: 1px solid rgba(140, 180, 210, .22); border-radius: 2px; padding: var(--sp-6) var(--sp-8) !important; }
+.overview-page .story-intro { background: rgba(5, 13, 23, .84); border: 1px solid rgba(140, 180, 210, .22); border-radius: 2px; padding: var(--sp-6) var(--sp-8) !important; }
 .overview-page .overview-cta { background: rgba(6, 15, 26, .92); }
+
+/* the pictures of the 02 DETECT and 03 ADAPT cards: inline SVG (StoryIllustrations.tsx), thin lines, mono labels, the palette of the product; illustrations, not live data */
+/* stacked cards are wide: the two pictures get the height to fill them (the DEPLOY card keeps the height it always had) */
+@media (max-width: 900px) { .overview-page .story-graphic.spoof-graphic, .overview-page .story-graphic.adapt-graphic { height: clamp(200px, 56vw, 300px); } }
+.story-graphic .story-illustration { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - 44px); display: block; }
+.story-illustration text { font-family: var(--mono, ui-monospace, monospace); fill: #9fb3c3; font-size: 6.6px; letter-spacing: .07em; }
+.story-illustration .illu-small { fill: #8ea6b8; font-size: 6.4px; }
+.story-illustration .illu-tag { fill: #b3c4d2; font-size: 6px; letter-spacing: .16em; }
+.illu-frame { fill: rgba(6, 16, 26, .55); stroke: rgba(120, 160, 190, .35); stroke-width: .6; }
+.illu-grid { fill: none; stroke: rgba(120, 160, 190, .12); stroke-width: .5; }
+.illu-line { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.3; }
+.illu-truth { stroke: #dbe8f2; }
+.illu-estimate { stroke: #67e8f9; stroke-width: 1.1; stroke-dasharray: 3 2.2; }
+.illu-reported { stroke: #ff5c65; stroke-width: 1.7; }
+.illu-probability { stroke: #67e8f9; stroke-width: 1.5; }
+.illu-injection { fill: none; stroke: #f0c04a; stroke-width: .8; stroke-dasharray: 2 3; }
+.illu-marker-injection { fill: #f0c04a; }
+.story-illustration .illu-injection-label { fill: #f0c04a; font-size: 6.4px; }
+.illu-divergence { fill: none; stroke: #ff8e95; stroke-width: .7; stroke-linecap: round; stroke-linejoin: round; }
+.story-illustration .illu-legend text { fill: #c9e3ef; font-size: 6.6px; }
+.illu-threshold { fill: none; stroke-width: .8; stroke-dasharray: 4 3; }
+.illu-watch { stroke: #f0c04a; } .illu-act { stroke: #ff9a4a; }
+.story-illustration .illu-watch-label { fill: #f0c04a; } .story-illustration .illu-act-label { fill: #ff9a4a; }
+.illu-cross { fill: #ff9a4a; stroke: #fff4e8; stroke-width: 1; }
+.story-illustration .illu-cross-label { fill: #ffc79a; }
+.illu-flown { fill: none; stroke: #55d9ff; stroke-width: 1.3; stroke-linecap: round; }
+.illu-route { fill: none; stroke-width: 1.2; stroke-dasharray: 4 3; stroke-linecap: round; stroke-linejoin: round; }
+.illu-route-primary { stroke: #55d9ff; } .illu-route-taker { stroke: #56e3b1; } .illu-route-decoy { stroke: #f5b94c; opacity: .8; }
+.illu-waypoint { fill: #55d9ff; } .illu-waypoint-taker { fill: #56e3b1; }
+.illu-threat-ring { fill: none; stroke: #ff9a4a; stroke-width: 1; stroke-dasharray: 2.5 2.5; }
+.story-illustration .illu-threat-label { fill: #ff9a4a; font-size: 6.2px; }
+.story-illustration .illu-id { fill: #e6f3fa; font-size: 7.6px; font-weight: 600; letter-spacing: .04em; }
+.story-illustration .illu-role { font-size: 6.2px; letter-spacing: .12em; }
+.illu-handover { fill: none; stroke: #56e3b1; stroke-width: 1.4; stroke-dasharray: 4 3; stroke-linecap: round; }
+.story-illustration .illu-handover-label { fill: #56e3b1; font-size: 6.2px; }
+.illu-pad { fill: rgba(210, 140, 255, .1); stroke: rgba(210, 140, 255, .55); stroke-width: .7; stroke-dasharray: 2 2; }
+.illu-button rect { fill: #55d9ff; }
+.story-illustration .illu-button text { fill: #04121c; font-size: 6.8px; font-weight: 700; letter-spacing: .08em; }
+.story-illustration .illu-decides { fill: #f0c04a; font-size: 6.6px; letter-spacing: .12em; }
+/* drawn in once, the first time the card is on screen (class set by the component); the base style above is the finished drawing, so no animation leaves it complete */
+.illu-live .illu-draw { animation: illu-draw 2.2s ease-out .25s backwards; }
+.illu-live .illu-draw-late { animation-delay: 1.4s; }
+.illu-live .illu-fade { animation: illu-fade .9s ease-out .6s backwards; }
+@keyframes illu-draw { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
+@keyframes illu-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .illu-live .illu-draw, .illu-live .illu-fade { animation: none; } .altitude-readout, .altitude-readout.is-clear { transition: none; } }
+.visuals-static .illu-live .illu-draw, .visuals-static .illu-live .illu-fade { animation: none; }

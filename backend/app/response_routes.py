@@ -18,7 +18,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import execution_routes as execution
-from . import research_routes
+from . import operator_state, research_routes
 from .auth_routes import require_csrf, require_permission
 from .authorization import Permission
 from .persistence.database import active_mission_execution, add_audit_event, record_research_decision
@@ -88,6 +88,15 @@ def _vehicles() -> list[dict[str, Any]]:
 def _candidates(context: AuthContext, aircraft_id: str, kind: str) -> list[dict[str, Any]]:
     """Other aircraft that could take over (`handover`: a standby on the ground with enough battery) or swap roles (`switch`: a flying decoy)."""
     roles = _roles(context)
+    if kind == "handover":
+        from . import operator_control
+        deployment_id = (active_mission_execution(aircraft_id) or {}).get("deployment_id") or _deployment_of(context)
+        try:
+            ready = operator_control.candidate_rows(context, deployment_id, aircraft_id, None)
+        except HTTPException:
+            ready = []
+        return sorted(({"aircraft_id": item["aircraft_id"], "role": item["role"], "battery_pct": item["battery_percent"] if isinstance(item["battery_percent"], (int, float)) else None,
+                        "eligible": bool(item["ready"]), "reason": None if item["ready"] else "; ".join(item["not_ready_reasons"])} for item in ready), key=lambda item: item["aircraft_id"])
     live = {item["aircraft_id"]: item for item in (research_routes.live_payload(context)["aircraft"] if research_routes.telemetry_store is not None else [])}
     minimum = float(research_routes.MIN_HANDOVER_BATTERY_PCT)
     rows = []
@@ -195,32 +204,16 @@ def _multi(context: AuthContext, request: Request, body: ResponseRequest, run: O
     if kind == "switch":
         if roles.get(body.aircraft_id) != "primary":
             raise HTTPException(status_code=409, detail={"code": "not_primary", "message": f"{body.aircraft_id} is not the primary."})
-        research_routes.ROLE_OVERRIDES.setdefault(deployment_id, {}).update({body.candidate: "primary", body.aircraft_id: "decoy"})
+        operator_state.set_roles(deployment_id, {body.candidate: "primary", body.aircraft_id: "decoy"})
         research_routes._roles_cache.clear()
         other_run = active_mission_execution(body.candidate)
         continuity.watch("switch_primary", body.aircraft_id, body.candidate, deployment_id, (run or {}).get("id"), (other_run or {}).get("id"), context.user.full_name)
         return "executed", f"{body.candidate} is now the primary and {body.aircraft_id} is a decoy (monitor roles only; no command was sent).", None
     if run is None:
         raise HTTPException(status_code=409, detail={"code": "no_active_run", "message": f"No mission run is active on {body.aircraft_id}, so there is nothing to hand over."})
-    deployment, scenario, plan = execution._load_deployment(context, run["deployment_id"])
-    aircraft = next((item for item in (plan.aircraft if plan is not None else []) if item.uav_id == body.candidate), None)
-    if aircraft is None:
-        raise HTTPException(status_code=409, detail={"code": "candidate_not_in_plan", "message": f"{body.candidate} is not part of the deployed plan, so it has no route to fly."})
-    check_handover(DecisionRequest(aircraft_id=body.aircraft_id, action="handover_to_standby", handover_candidate=body.candidate, source="live_telemetry"), context)
-    # A standby waits where it was placed, not at its own route start: a handover accepts it up to 500 m away (it flies to the first waypoint).
-    preflight = execution.run_preflight(context, deployment, scenario, plan, aircraft_id=body.candidate, start_tolerance_m=HANDOVER_START_TOLERANCE_M)
-    if not preflight["can_start"]:
-        raise HTTPException(status_code=409, detail={"code": "standby_not_ready", "message": f"{body.candidate} cannot start: {preflight['blocking'][0]}", "blocking": preflight["blocking"]})
-    execution._control("abort", run["id"], request, context)                      # the threatened aircraft returns to launch
-    try:
-        started = execution._start_one(request, context, deployment, aircraft)
-    except HTTPException as error:
-        message = error.detail.get("message") if isinstance(error.detail, dict) else str(error.detail)
-        raise HTTPException(status_code=502, detail={"code": "standby_start_failed", "message": f"{body.aircraft_id} was sent back to launch, but {body.candidate} did not start: {message}"}) from error
-    research_routes.ROLE_OVERRIDES.setdefault(deployment["id"], {}).update({body.candidate: "primary", body.aircraft_id: "standby"})
-    research_routes._roles_cache.clear()
-    continuity.watch("handover", body.aircraft_id, body.candidate, deployment["id"], run["id"], started["id"], context.user.full_name)
-    return "executed", f"{body.aircraft_id} was sent back to launch and {body.candidate} started its own planned route as the new primary (run {started['id'][:8]}).", None
+    from . import operator_control
+    result = operator_control.perform_reassign(request, context, body.aircraft_id, run["deployment_id"], body.candidate, "return_to_launch")
+    return "executed", result["message"], result.get("execution")
 
 
 def _deployment_of(context: AuthContext) -> str:

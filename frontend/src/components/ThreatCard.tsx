@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ActionId, ActionRow, Assessment, DecisionRecord, HandoverCandidate, ResponseOption, Tier } from './attackLabTypes'
 import { TIER_COLORS } from './attackLabTypes'
 
@@ -19,21 +19,27 @@ type Props = {
   responses?: ResponseOption[]
   onRespond?: (action: string, candidate?: string) => Promise<string>
   onRestart?: () => void
+  /** The hand-over button opens the page's Reassign dialog (ONE implementation: same candidates, same rules, same audit entry). */
+  onReassign?: () => void
   highlighted?: boolean
   /** The backend's handover battery rule, shown as served (the backend enforces it). */
   handoverRule?: string
   /** Replaces the default stale text (for example a lost link, with the age of the last assessment). */
   staleNote?: string
+  /** "strip": the wide, three-column detail strip of the Mission Control threat section (evidence and scores | recommendation | responses). It shows the same buttons and calls the same code as the card. */
+  variant?: 'card' | 'strip'
+  /** Strip only: the suggested-action block of the threat summary, shown in the middle column. */
+  suggestion?: ReactNode
 }
 
-function Sparkline({ values }: { values: number[] }) {
+export function Sparkline({ values }: { values: number[] }) {
   if (values.length < 2) return <span className="threat-spark empty" aria-hidden="true"/>
   const points = values.map((value, index) => `${(index / (values.length - 1)) * 100},${28 - (Math.max(0, Math.min(100, value)) / 100) * 26}`).join(' ')
   return <svg className="threat-spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label={`Threat score trend, last ${values.length} assessments`}><polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.6" vectorEffect="non-scaling-stroke"/></svg>
 }
 
 /** One aircraft's threat assessment with a recorded-only decision flow. It never commands an aircraft. */
-export function ThreatCard({ aircraftId, role, assessment, state, history, sourceLine, canRecord, decisions, onConfirm, highlighted, handoverRule, staleNote, responses, onRespond, onRestart }: Props) {
+export function ThreatCard({ aircraftId, role, assessment, state, history, sourceLine, canRecord, decisions, onConfirm, highlighted, handoverRule, staleNote, responses, onRespond, onRestart, onReassign, variant = 'card', suggestion }: Props) {
   const [respPending, setRespPending] = useState<ResponseOption | null>(null)
   const [respMessage, setRespMessage] = useState('')
   const [respError, setRespError] = useState('')
@@ -47,6 +53,7 @@ export function ThreatCard({ aircraftId, role, assessment, state, history, sourc
   const pickResponse = (option: ResponseOption) => {
     setRespError(''); setRespMessage('')
     if (option.action === 'restart') { onRestart?.(); return }
+    if (option.action === 'handover_to_standby' && onReassign) { onReassign(); return }
     if (option.action === 'acknowledge') { void runResponse(option); return }
     setRespCandidate(option.candidates?.find(item => item.eligible)?.aircraft_id ?? null)
     setRespPending(option)
@@ -78,33 +85,25 @@ export function ThreatCard({ aircraftId, role, assessment, state, history, sourc
     } finally { setBusy(false) }
   }
 
-  return <article className={`threat-card tier-${tier.toLowerCase()} ${highlighted ? 'highlight' : ''}`} aria-label={`Threat assessment ${aircraftId}`}>
-    <header>
-      <b>{aircraftId}</b>{role && <small>{role}</small>}
-      {state === 'ok' && assessment ? <span className="threat-tier" style={{ color: TIER_COLORS[tier], borderColor: TIER_COLORS[tier] }}>{tier.toUpperCase()}</span>
-        : <span className="threat-tier muted">{state === 'stale' ? 'STALE' : state === 'landed' ? 'LANDED' : 'NO DATA'}</span>}
-    </header>
-    {!live ? <p className="threat-empty">{state === 'stale' || state === 'landed' ? (staleNote ?? 'The assessment source stopped updating; the last number is hidden because it is stale.') : 'No assessment data for this aircraft.'}</p> : <div className="threat-body">
-      <div className="threat-part threat-part-left">
-      <div className="threat-gauge-row">
-        <div className="threat-gauge" role="meter" aria-label={`Threat score ${assessment.threat_score.toFixed(0)} of 100, ${tier}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(assessment.threat_score)}>
-          <i style={{ width: `${Math.max(2, assessment.threat_score)}%`, background: TIER_COLORS[tier] }}/></div>
-        <strong>{assessment.threat_score.toFixed(0)}</strong>
-        <span style={{ color: TIER_COLORS[tier] }}><Sparkline values={history}/></span>
-      </div>
-      <p className="threat-labels"><span>Threat score <small>(0–100, not a probability)</small></span></p>
-      <dl className="threat-values">
-        <div><dt>Spoofing confidence</dt><dd>{(assessment.anomaly_confidence * 100).toFixed(0)}%</dd></div>
-        <div><dt>Severity</dt><dd>{(assessment.severity * 100).toFixed(0)}%</dd></div>
-        <div><dt>Mission impact</dt><dd>{(assessment.mission_impact * 100).toFixed(0)}%</dd></div>
-      </dl>
-      <section aria-label="Why">
-        {tier === 'Low' && assessment.evidence.length === 0 ? <p className="threat-calm">No threat detected</p>
-          : <ul className="threat-evidence">{assessment.evidence.slice(0, 3).map(item => <li key={item.feature}>{item.text}</li>)}</ul>}
-      </section>
-      </div>
-      <div className="threat-part threat-part-right">
-      {top && <p className="threat-recommend"><b>Recommended: {top.label}.</b> {top.reason}. <small>Trade-off: {top.tradeoff}</small></p>}
+  const gaugeBlock = live ? <>
+    <div className="threat-gauge-row">
+      <div className="threat-gauge" role="meter" aria-label={`Threat score ${assessment.threat_score.toFixed(0)} of 100, ${tier}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(assessment.threat_score)}>
+        <i style={{ width: `${Math.max(2, assessment.threat_score)}%`, background: TIER_COLORS[tier] }}/></div>
+      <strong>{assessment.threat_score.toFixed(0)}</strong>
+      <span style={{ color: TIER_COLORS[tier] }}><Sparkline values={history}/></span>
+    </div>
+    <p className="threat-labels"><span>Threat score <small>(0–100, not a probability)</small></span></p></> : null
+  const valuesBlock = live ? <dl className="threat-values">
+    <div><dt>Spoofing confidence</dt><dd>{(assessment.anomaly_confidence * 100).toFixed(0)}%</dd></div>
+    <div><dt>Severity</dt><dd>{(assessment.severity * 100).toFixed(0)}%</dd></div>
+    <div><dt>Mission impact</dt><dd>{(assessment.mission_impact * 100).toFixed(0)}%</dd></div>
+  </dl> : null
+  const evidenceBlock = live ? <section aria-label="Why">
+    {tier === 'Low' && assessment.evidence.length === 0 ? <p className="threat-calm">No threat detected</p>
+      : <ul className="threat-evidence">{assessment.evidence.slice(0, 3).map(item => <li key={item.feature}>{item.text}</li>)}</ul>}
+  </section> : null
+  const recommendBlock = top ? <p className="threat-recommend"><b>Recommended: {top.label}.</b> {top.reason}. <small>Trade-off: {top.tradeoff}</small></p> : null
+  const actionsBlock = live ? <>
       {responses && onRespond && <div className="threat-responses" role="group" aria-label={`Respond to ${aircraftId}`}>
         <p className="threat-rule"><b>Respond (simulation only):</b> each button acts on the simulated aircraft through the same command as the matching Mission Control button, and is audited with this score and evidence.</p>
         <div className="threat-options">{responses.map(option => <button key={option.action} type="button" disabled={!canRecord || !option.enabled || respBusy}
@@ -143,9 +142,28 @@ export function ThreatCard({ aircraftId, role, assessment, state, history, sourc
         </div>
       </div>}
       {recorded && <p role="status" className="threat-recorded">{recorded}</p>}
-      </div>
-    </div>}
-    {mine.length > 0 && <ul className="threat-history" aria-label={`Recorded decisions for ${aircraftId}`}>{mine.map(item => <li key={item.id}>
+  </> : null
+
+  return <article className={`threat-card ${variant === 'strip' ? 'threat-wide' : ''} tier-${tier.toLowerCase()} ${highlighted ? 'highlight' : ''}`} aria-label={`Threat assessment ${aircraftId}`}>
+    <header>
+      <b>{aircraftId}</b>{role && <small>{role}</small>}
+      {state === 'ok' && assessment ? <span className="threat-tier" style={{ color: TIER_COLORS[tier], borderColor: TIER_COLORS[tier] }}>{tier.toUpperCase()}</span>
+        : <span className="threat-tier muted">{state === 'stale' ? 'STALE' : state === 'landed' ? 'LANDED' : 'NO DATA'}</span>}
+    </header>
+    {!live ? <p className="threat-empty">{state === 'stale' || state === 'landed' ? (staleNote ?? 'The assessment source stopped updating; the last number is hidden because it is stale.') : 'No assessment data for this aircraft.'}</p>
+      : variant === 'strip' ? <div className="threat-strip-body">
+        <div className="threat-part threat-strip-evidence">{valuesBlock}{evidenceBlock}</div>
+        <div className="threat-part threat-strip-middle">{recommendBlock}{suggestion}</div>
+        <div className="threat-part threat-strip-actions">{actionsBlock}</div>
+      </div> : <div className="threat-body">
+        <div className="threat-part threat-part-left">
+          {gaugeBlock}{valuesBlock}{evidenceBlock}
+        </div>
+        <div className="threat-part threat-part-right">
+          {recommendBlock}{actionsBlock}
+        </div>
+      </div>}
+    {variant !== 'strip' && mine.length > 0 && <ul className="threat-history" aria-label={`Recorded decisions for ${aircraftId}`}>{mine.map(item => <li key={item.id}>
       <time>{new Date(item.created_at).toLocaleTimeString()}</time> {item.username}: {item.action.replace(/_/g, ' ')}{item.handover_candidate ? ` → ${item.handover_candidate}` : ''} <small>({item.executed ? 'executed in the simulator' : item.source_name?.startsWith('acknowledged') ? 'acknowledged' : item.source_name?.startsWith('refused') ? 'refused' : 'recorded, not executed'})</small></li>)}</ul>}
     <footer>{sourceLine}</footer>
   </article>

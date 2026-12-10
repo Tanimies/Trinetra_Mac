@@ -40,14 +40,14 @@
 .overview-page .button-primary { background: var(--cyan); border-color: var(--cyan); box-shadow: none; color: #04121c; border-radius: 2px; }
 .overview-page .button-primary:hover { transform: none; background: #8be5fb; }
 .overview-page .button-quiet, .overview-page .button-secondary { border-radius: 2px; }
-.overview-page .story-beat, .overview-page .fleet-tile, .overview-page .story-graphic { border-radius: 2px; }
+.overview-page .story-beat, .overview-page .story-graphic { border-radius: 2px; }
 .overview-page .story-index { color: var(--steel-300); font: 500 11px var(--mono); letter-spacing: .14em; }
 
 /* numbered sections (01, 02, 03) */
 .overview-page .sec { counter-increment: section; }
 .overview-page .sec::after { content: 'SECTION ' counter(section, decimal-leading-zero); position: absolute; top: 14px; right: 18px; font: 500 10px var(--mono); letter-spacing: .22em; color: var(--steel-500); pointer-events: none; }
 .overview-page .overview-cta.sec::after { top: 18px; right: max(var(--page-gutter), calc((100% - var(--page-width)) / 2)); }
-.overview-page .overview-fleet, .overview-page .story-intro { border-top: 1px solid var(--rule-strong); }
+.overview-page .story-intro { border-top: 1px solid var(--rule-strong); }
 
 /* calm motion */
 .overview-page * { scroll-behavior: auto; }

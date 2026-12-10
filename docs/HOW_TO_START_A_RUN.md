@@ -45,3 +45,16 @@ Every number on screen comes from the backend (REST/WebSocket) or from PX4/Gazeb
 * **Stale processes.** `python backend\tools\trinetra_doctor.py` lists stale TRINETRA Gazebo/PX4/bridge processes; `--clean` stops only those (never the live fleet or other programs).
 * **WSL memory.** The doctor recommends a `.wslconfig` sized to the machine. `--apply-wslconfig` writes it only if none exists (otherwise it backs the old one up to `.wslconfig.bak`). `wsl --shutdown` is needed afterwards for it to take effect.
 * **Capacity.** `TRINETRA_SIM_MAX_AIRCRAFT` (default 6, the largest size measured) limits how many aircraft may be started at once; planning any number is allowed. Low free memory also blocks a start with a plain message.
+
+
+## 5. Run 20 additions
+
+* **`TRINETRA_NUMERIC_THREADS`** (default 1): threads for scikit-learn/BLAS inside the backend. 1 is faster for the threat model here (19 ms against 101 ms mean); 0 leaves the library default.
+* **Status reads are shared.** One WSL call answers for all aircraft asked in the last 30 s and is reused for 1.5 s (an answer up to 5 s old is returned while a fresh one is read in the background), so opening Mission Control no longer starts a `wsl.exe` per request.
+* **The start dialog shows a capacity note** (aircraft, measured maximum, Windows free memory, advice). It only advises.
+* **`.wslconfig`:** the 4 GB cap written by the previous run was tested with 5 aircraft and with 6 aircraft on the full Gazebo model: peak about 0.9 GB in use, no swap pressure, no OOM kills, so it stays. Rule and numbers: `docs/FLEET_CAPACITY.md` section 8.1. `wsl --shutdown` is only needed if the file is changed.
+* **Before a 5-aircraft run on this laptop, close other browsers**: with about 6 GB of other browser windows busy, free memory fell to 151 MiB and the simulator ran at 0.36 of real time.
+* **Running the backend tests on Windows:** use `..\.venv\Scripts\python.exe -m pytest -q tests` from `backend` in Git Bash. From the Windows PowerShell 5.1 tool, redirecting a long pytest run to a file ended the tool call early and the run was killed by the next call; the whole suite takes about 6 minutes on a quiet machine.
+
+## Jammu and Kashmir missions (Run 23)
+To (re)create the eight demonstration missions: stop the website, `python backend/tools/reset_data.py --dry-run`, then `--confirm --by <user>` (backs up to `D:\TRINETRA_backups\reset-...`), start the backend, set `TRINETRA_SEED_USER` and `TRINETRA_SEED_PASSWORD` (a GENERAL account) and run `python backend/tools/seed_jk_missions.py`. See `docs/JK_SCENARIOS.md`. A mission's `launch_altitude_m` sets the simulator home altitude when the simulation is restarted at the mission start.
