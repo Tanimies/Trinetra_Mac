@@ -28,6 +28,7 @@ import './design-fixes.css'
 import './visuals/visuals.css'
 import './visuals/overview-descent.css'
 import './visuals/uk-defence.css'
+import './visuals/overview-type.css'   // readable captions from the design tokens; after the two Overview stylesheets
 import type { MissionDeployment, UserSession } from './services/auth'
 
 installAudioUnlock()      // a browser only plays sound after the first click or key press on the page

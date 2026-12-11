@@ -171,6 +171,18 @@ def block_real_wsl(monkeypatch):
     mission_executor.reset_status_share()
     monkeypatch.setattr(fleet_manager, "subprocess", stub)
 
+    # The simulator runner (app/sim_runner.py): every test sees the Windows defaults (the WSL runner), whatever machine runs the suite,
+    # so the command shapes the tests check stay the same everywhere; its own command layer is blocked like the adapters'.
+    from app import sim_runner
+    for name in ("TRINETRA_SIM_BACKEND", "TRINETRA_SIM_TOOLS_DIR", "TRINETRA_PX4_ROOT", "TRINETRA_SIM_PYTHON", "TRINETRA_WSL_DISTRO",
+                 "TRINETRA_SIM_SSH_HOST", "TRINETRA_SIM_SSH_PORT", "TRINETRA_SIM_SSH_KEY", "TRINETRA_SIM_SSH_CONTROL", "TRINETRA_GZ_BIN_DIR",
+                 "TRINETRA_SIM_REQUIRED"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TRINETRA_SIM_BACKEND", "wsl")
+    monkeypatch.setenv("TRINETRA_SIM_STARTUP_CHECK", "off")
+    monkeypatch.setattr(sim_runner, "subprocess", stub)
+    sim_runner.reset_runner()           # every test starts from these settings (a test that needs another runner builds its own)
+
     def refuse_executor(action, **kwargs):
         if action == "cleanup":
             return {"cleanup": True, "killed": []}

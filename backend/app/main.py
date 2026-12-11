@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import platform
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -103,9 +104,42 @@ def _load_configured_ml_model() -> dict[str, Any] | None:
 ACTIVE_ML_MODEL = _load_configured_ml_model()
 
 
+simulator_startup_report: dict[str, Any] | None = None
+
+
+def _print_simulator_report(report: dict[str, Any]) -> None:
+    from . import sim_runner
+    print(f"[TRINETRA] {sim_runner.format_report(report)}", file=sys.stderr, flush=True)
+
+
+async def _simulator_startup_check() -> None:
+    """Which simulator backend is active (app/sim_runner.py) and whether PX4, Gazebo, the tools and pymavlink are found. Read-only."""
+    global simulator_startup_report
+    from . import sim_runner
+    report = await asyncio.to_thread(sim_runner.check_simulator)
+    simulator_startup_report = report
+    _print_simulator_report(report)
+
+
+async def _simulator_startup_gate() -> asyncio.Task | None:
+    """TRINETRA_SIM_STARTUP_CHECK (default on) runs the check in the background, so startup never waits for WSL or SSH.
+    TRINETRA_SIM_REQUIRED=on runs it first and refuses to start, with the reason, when the simulator is not usable."""
+    from .config import env_bool
+    if env_bool("TRINETRA_SIM_REQUIRED", False):
+        await _simulator_startup_check()
+        if not (simulator_startup_report or {}).get("ok"):
+            from . import sim_runner
+            raise RuntimeError("TRINETRA_SIM_REQUIRED is on but the simulator is not usable: " + sim_runner.format_report(simulator_startup_report or {}))
+        return None
+    if not env_bool("TRINETRA_SIM_STARTUP_CHECK", True):
+        return None
+    return asyncio.create_task(_simulator_startup_check())
+
+
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
     from . import operator_state
+    simulator_check_task = await _simulator_startup_gate()
     restored = await asyncio.to_thread(operator_state.restore)         # role changes, acknowledgements, attack story and flown routes of the flight that was running
     if any(restored.values()):
         logging.getLogger("trinetra").info("operator state restored after the restart: %s", restored)
@@ -120,6 +154,12 @@ async def app_lifespan(_app: FastAPI):
             await startup_task
         except asyncio.CancelledError:
             pass
+        if simulator_check_task is not None:
+            simulator_check_task.cancel()
+            try:
+                await simulator_check_task
+            except (asyncio.CancelledError, Exception):
+                pass
         await stop_gazebo_pose_receiver()
         await stop_px4_telemetry_receiver()
 
