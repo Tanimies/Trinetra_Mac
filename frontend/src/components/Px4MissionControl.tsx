@@ -32,6 +32,7 @@ import './px4-mission-control.css'
 import './mission-control-dashboard.css'
 import './mission-control-redesign.css'
 import './mission-control-layout.css'
+import './mission-control-type.css'   // readable type from the design tokens; after the layout so it applies
 
 type LinkState = 'checking' | 'connecting' | 'connected' | 'disabled' | 'stale' | 'offline' | 'unauthorized'
 
