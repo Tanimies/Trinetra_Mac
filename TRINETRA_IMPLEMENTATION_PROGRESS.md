@@ -1492,3 +1492,104 @@ Styling and layout only: no logic, API calls, routes, state handling, validation
 - **Tested:** `npx tsc -p tsconfig.json --noEmit` clean after every page; `npm test` 434/434 or 433/434 (the only failure is the known flaky `Px4MissionControl` "honest empty states" test, which also fails on unmodified HEAD); `npm run build` passes (chunk-size warning only). Headless Chrome at 1280 and 1512 px on a throwaway backend and scratch database: no horizontal scroll on any page; a script listed remaining text under 12 px.
 - **Known exceptions (deliberate):** SVG illustration labels on Overview, the sign-in "Eye I/II/III" status strip and the read-only diagnostics drawer remain 10-11 px; monospace status codes are 11-12 px. No sticky Section A/B/C mini-nav was added.
 - **Next exact step:** owner reviews the pages in the browser; nothing committed.
+
+## Feature 1: live hand-over as a job (2026-12-12, Mac copy, branch `feature-handover-replay`; committed on `feature-detector-eval`)
+
+- **Implemented:** `backend/app/handover.py` (new). A hand-over runs as a job with 8 visible steps: checks, release_taker, start_taker, taker_flying, command_original, roles, original_safe, land_fallback. New API:
+  - `POST /api/mission-control/aircraft/{id}/handover` (202): checks run synchronously; a refusal is a 409 and changes nothing.
+  - `GET /api/mission-control/handover-jobs/{id}` returns one job.
+  - `GET /api/mission-control/handover-jobs?deployment_id=` lists a deployment's jobs.
+  - Jobs are kept in memory; the audit log and story are the durable record.
+- **Old endpoints unchanged in behaviour:** `POST .../reassign` and `POST /api/research/responses` (`handover_to_standby`) still return synchronously with the same body. The new body adds a `handover_job_id` field; bringing the original to safety then continues on the job in the background.
+- **Land fallback:** used only for the original aircraft of the approved hand-over, and only when the operator chose Return to launch or Land and that choice was not sent or not shown by PX4 within 30 s. The fallback is attempted once (a second attempt only if the run goes `link_lost`/`failed` before touchdown). It appears as a visible step and is written to the audit log (`handover_land_fallback`) and the story. It is never used for Hold or Decoy. A `handover_finished` audit and story entry closes every job.
+- **Stale telemetry:** when telemetry is stale, the taker start and each confirmation step wait up to 90 s more and say so in the step detail. A failure after that is reported as failed, not hidden.
+- **Other changes:**
+  - Standby-role aircraft are listed first among ready takers (`candidate_rows`).
+  - An aircraft in a running hand-over cannot be chosen again.
+  - `threat-summary` now returns `runtime_routes`; Mission Control draws them as a short amber dashed line labelled "RUNTIME ROUTE px4-N (covering px4-M)". The approved plan is untouched.
+  - Outdated text in `response_routes.py` was fixed.
+  - The Reassign dialog uses the job API and shows the steps live (`HandoverSteps`, new `components/handover.css`, tokens only).
+- **Tests:**
+  - `backend/tests/test_handover_jobs.py` (11 tests, new).
+  - `frontend/src/components/HandoverDialog.test.tsx` (3 tests, new).
+  - `tests/conftest.py`: an autouse fixture keeps hand-over threads out of tests.
+- **Files:**
+  - backend: `app/handover.py` (new), `app/operator_control.py`, `app/response_routes.py`, `tests/conftest.py`, `tests/test_handover_jobs.py` (new);
+  - frontend: `services/api.ts`, `components/MissionControlRedesign.tsx`, `components/CesiumLiveMap.tsx`, `components/ThreatMonitor.tsx`, `components/Px4MissionControl.tsx`, `components/handover.css` (new), `components/HandoverDialog.test.tsx` (new).
+
+### Feature 1: live VM results (2026-12-12, Multipass VM over SSH)
+
+Setup for these runs:
+- Throwaway backend on :8100 with the new code and a scratch SQLite DB (outside the repo).
+- The user's backend on :8000 was stopped for the runs, with their approval.
+- Seed helpers, Uri site, 12 m/s, an Attack Lab offset attack of 120 m on px4-1 at 45 s for 150 s.
+
+Detection was **not tested live**. The trained threat model (d9d7d3e7b267) exists only on the Windows machine, so on the Mac the monitor reports `model_unavailable`: no assessments, no levels and no suggestion. Every live hand-over below was therefore **started manually by an operator action** on the new handover endpoint. No model was trained.
+
+- **2 aircraft, first flight:** flew and completed. The level stayed Clear and there was no hand-over (no detector). The Attack Lab outcome was "missed".
+- **2 aircraft, manual hand-over, RTL:**
+  - candidates were [px4-2 standby, ready]; it rejoins at waypoint 3 of 7;
+  - POST 202, then start_taker ok in 3 s;
+  - taker_flying: executing after 7 s;
+  - command_original: px4-1 sent back to launch;
+  - roles ok at +8 s; px4-1 returning after 4 s;
+  - original_safe: on the ground and disarmed, confirmed 224 s after the command;
+  - land_fallback skipped (not needed); job completed at +235 s;
+  - px4-2 completed 6 of 6 waypoints about 12.5 min after the hand-over.
+- **3 aircraft, manual hand-over, RTL:**
+  - activate verified in 14 s; Restart over SSH "3 of 3 ready" in 29 s;
+  - candidates were [px4-3 standby (on the ground), px4-2 decoy (airborne)], so the standby was listed first;
+  - POST 202, then start_taker ok in 3 s;
+  - taker_flying: executing after 5 s;
+  - handed_over at +8 s; px4-1 returning after 4 s.
+  - original_safe: on the ground and disarmed, confirmed 141 s after the command;
+  - land_fallback skipped; job completed at +152 s;
+  - px4-2 (decoy) completed 7 of 7 and px4-3 completed 6 of 6 at 06:49:30 UTC, about 8.6 min after the hand-over; px4-1 ended `aborted` (Return to launch, as commanded).
+  - Replay of this flight: tracks px4-1 298, px4-2 500 and px4-3 512 samples; runtime route px4-3 covering px4-1; actions restart, restart, start, return, handover and handover_result; the attack from the Attack Lab record (outcome "missed", no detector); 0 levels with the "no model" note.
+  - The VM simulation was left running with 3 aircraft at the test mission start; the throwaway backend on :8100 was stopped.
+
+The Land fallback and the stale-telemetry extension did not trigger live, because PX4 engaged Return to launch every time. They are tested only in `test_handover_jobs.py`.
+
+## Feature 2: mission replay (2026-12-12, Mac copy, branch `feature-handover-replay`; committed on `feature-detector-eval`)
+
+- **Implemented (Option A):** `backend/app/flight_recorder.py` (new) runs a server thread that starts with the app.
+  - **Positions:** while runs are active, it stores 1 valid, fresh (≤3 s old) position per second per run in `flight_track_samples`, written in batches every 5 s. It is turned off with `TRINETRA_FLIGHT_RECORDER=off`, which the tests use.
+  - **Threat levels (server-side, the requested option; the Attack Lab timeline fallback was not needed):** every 2 s the recorder runs the same observation Mission Control uses (`operator_control._observe`) for each deployment with an active run. Watch/Suspected/Confirmed changes are therefore written to the story even when no browser is open. They still depend on the trained model (see the blocker above).
+- **Migration:** `backend/alembic/versions/20261212_flight_track_samples.py` (down_revision `20261119_operator_state`).
+  - Checked on a fresh SQLite: `upgrade head`, then `alembic check` reported "No new upgrade operations detected", then `downgrade -1` and `upgrade head` again. The test runs the same sequence.
+  - **Not applied to PostgreSQL or to any existing database.**
+- **API (new, read-only, own flights only):**
+  - `GET /api/replay/flights` lists flights. A mission flown again after it finished counts as a new flight; a hand-over run stays in its flight.
+  - `GET /api/replay/flights/{deployment_id}?flight=N` returns one flight (the latest if N is omitted):
+    - flown tracks (`source: flown`);
+    - planned routes (`source: planned`) and runtime routes (`source: planned_at_runtime`);
+    - level changes, operator actions from the audit log, attacks, flight events;
+    - notes on what is missing or approximate.
+  - Attacks come from the Attack Lab run record when one exists, otherwise from the `attack_injection` audit.
+- **Frontend:** a new **Replay** tab (`components/MissionReplay.tsx` and `mission-replay.css`, tokens only) with:
+  - a flight picker ("flight N of M");
+  - a map: flown path solid, planned route dashed and labelled "not flown data", runtime route dotted amber;
+  - play/pause at 1/4/10/30×, a time slider, an event list with seek, and per-aircraft lanes with level segments and markers;
+  - a "What is missing or approximate" list.
+  - Positions are never extrapolated.
+- **Live:** in the 2-aircraft hand-over flight the recorder stored px4-1 410 samples and px4-2 630 samples. The replay showed the runtime route "px4-2 covering px4-1" and the actions start, restart, return, handover and handover_result, with 0 levels (no model).
+- **Files:**
+  - backend: `app/flight_recorder.py`, `app/replay_routes.py` and the Alembic version (all new), `app/main.py`, `app/persistence/database.py` (`FlightTrackSampleRecord` plus query helpers), `app/research_routes.py` (`live_for_roles` factored out of `live_payload`, same behaviour), `tests/test_replay.py` (8 tests, new), `tests/conftest.py`;
+  - frontend: `components/MissionReplay.tsx`, `components/mission-replay.css` and `components/MissionReplay.test.tsx` (8 tests) (all new), `services/api.ts`, `App.tsx`.
+- **conftest change:** the tests pin `TRINETRA_PX4_UDP_ALLOWED_SOURCE_IP` and `TRINETRA_GAZEBO_POSE_UDP_ALLOWED_SOURCE_IP` to empty. The Mac `.env` VM addresses otherwise made 2 existing tests fail; this changes test setup only, not app behaviour.
+
+### Verification (2026-12-12, Mac)
+
+- Backend: `cd backend && ../.venv/bin/python -m pytest -q tests` gives **826 passed, 1 skipped**. The baseline was 807 + 1.
+- Frontend: `cd frontend && npm test` gives **444 passed, 1 failed**. The baseline was 433 + 1. The failure is the known Px4MissionControl test "No transitions observed yet.".
+- `npx tsc --noEmit -p .` is clean, and `npm run build` succeeds (only the existing chunk-size warning).
+- **Not tested:**
+  - the detection-triggered hand-over and live level recording (no model on the Mac);
+  - Windows/WSL (not re-run; the WSL runner code is unchanged);
+  - PostgreSQL migration;
+  - the Replay and Reassign UI in a real browser (component tests only).
+
+**Next exact step:**
+1. The user reviews `git diff`.
+2. Copy model d9d7d3e7b267 into `backend/research_artifacts` on the Mac (or run on Windows) and repeat the 2-aircraft run with detection enabled.
+3. Check the Replay tab in a browser.

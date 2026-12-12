@@ -36,6 +36,11 @@ os.environ["TRINETRA_SIM_MAX_AIRCRAFT"] = "5"
 # Tests that exercise the receivers configure their own transports explicitly.
 os.environ["TRINETRA_PX4_UDP_ENABLED"] = "false"
 os.environ["TRINETRA_GAZEBO_POSE_UDP_ENABLED"] = "false"
+# The same for a local .env that restricts the receivers to a VM address (the Mac copy's Multipass VM): tests use the defaults.
+os.environ["TRINETRA_PX4_UDP_ALLOWED_SOURCE_IP"] = ""
+os.environ["TRINETRA_GAZEBO_POSE_UDP_ALLOWED_SOURCE_IP"] = ""
+# The flight recorder thread never runs in tests; tests call FlightRecorder.tick() themselves.
+os.environ["TRINETRA_FLIGHT_RECORDER"] = "off"
 
 
 import pytest
@@ -131,6 +136,17 @@ def operator_client(general_client):
         yield client, operator
     finally:
         client.close()
+
+
+@pytest.fixture(autouse=True)
+def handover_jobs_inline(monkeypatch):
+    """Hand-over jobs never start background threads in tests: the work they would run is collected in `spawned` and a test runs it explicitly."""
+    from app import handover
+    spawned: list = []
+    handover.reset_for_tests()
+    monkeypatch.setattr(handover, "_spawn", lambda target, name: spawned.append(target))
+    yield spawned
+    handover.reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

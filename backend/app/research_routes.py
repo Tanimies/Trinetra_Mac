@@ -450,7 +450,11 @@ def live_assessment(context: AuthContext = Depends(require_permission(Permission
 
 def live_payload(context: AuthContext) -> dict[str, Any]:
     """The live result for this user's role map: computed at most once per interval however many clients poll."""
-    roles = _deployment_roles(context)
+    return live_for_roles(_deployment_roles(context))
+
+
+def live_for_roles(roles: dict[str, str]) -> dict[str, Any]:
+    """The live result for one role map (shared cache with live_payload). Also used by the server-side level recorder, which has no user."""
     key = roles_key(roles)
     with _live_lock:
         now = time.monotonic()

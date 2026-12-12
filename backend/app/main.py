@@ -76,6 +76,7 @@ from .response_routes import router as response_router
 from .restart_routes import router as restart_router
 from .summary_routes import router as summary_router
 from .operator_control import router as operator_router
+from .replay_routes import router as replay_router
 from .simulation.detector import DETECTOR_VERSION
 from .simulation.engine import SIMULATION_VERSION, Simulation, SimulationConfig
 from .simulation.response import reassignment_block_reason, reassign_tasks
@@ -146,9 +147,12 @@ async def app_lifespan(_app: FastAPI):
     await start_px4_telemetry_receiver()
     await start_gazebo_pose_receiver()
     startup_task = asyncio.create_task(_initialize_default_sitl())
+    from . import flight_recorder
+    flight_recorder.start()           # flown positions (1 Hz) and threat-level changes while a run is active, for mission replay
     try:
         yield
     finally:
+        flight_recorder.stop()
         startup_task.cancel()
         try:
             await startup_task
@@ -208,6 +212,7 @@ app.include_router(response_router)
 app.include_router(restart_router)
 app.include_router(summary_router)
 app.include_router(operator_router)
+app.include_router(replay_router)
 app.include_router(general_scenario_router)
 
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Px4TelemetryVehicle } from '../types'
+import type { RuntimeRoute } from '../services/api'
 import type { Cartesian3, Entity, Viewer } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import { THRESHOLDS, circleRing, isTelemetryStale, type MissionOverlay } from './missionControlModel'
@@ -28,12 +29,21 @@ type Props = {
   reported?: { aircraft_id: string; offset_east_m: number; offset_north_m: number; offset_m: number }[]
   /** Increment to fit the camera to the mission and aircraft. */
   fitSignal?: number
+  /** Routes flown now that are NOT the approved plan's (hand-over, resume from the air): drawn with a short amber dash and a RUNTIME label. */
+  runtimeRoutes?: RuntimeRoute[]
 }
 
 const UAV_ICON = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path fill="#a7e8ff" stroke="#07111d" stroke-width="3" d="M32 4 39 27 58 35 57 42 38 38 35 59 29 59 26 38 7 42 6 35 25 27z"/><circle cx="32" cy="32" r="5" fill="#55d9ff" stroke="#07111d" stroke-width="2"/></svg>')}`
 const STREET_URL = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer'
 const SATELLITE_URL = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
 const OVERLAY_PREFIX = 'mc:'
+const RUNTIME_PREFIX = 'mcrt:'
+export const RUNTIME_ROUTE_COLOR = '#ffd166'
+
+/** The map label of a runtime route: it says plainly that this is not the approved plan's route. */
+export function runtimeRouteLabel(route: RuntimeRoute): string {
+  return route.kind === 'handover' && route.covering ? `RUNTIME ROUTE ${route.aircraft_id} (covering ${route.covering})` : `RUNTIME ROUTE ${route.aircraft_id} (resumed)`
+}
 
 function validPosition(vehicle: Px4TelemetryVehicle) {
   const position = vehicle.position
@@ -75,7 +85,7 @@ function vehicleLabel(vehicle: Px4TelemetryVehicle): string {
 }
 
 export function CesiumLiveMap({
-  vehicles, selected, onSelect, overlay, layers = DEFAULT_LAYERS, basemap = DEFAULT_BASEMAP, followId = null, onFollowInterrupted, roles, reported, fitSignal = 0,
+  vehicles, selected, onSelect, overlay, layers = DEFAULT_LAYERS, basemap = DEFAULT_BASEMAP, followId = null, onFollowInterrupted, roles, reported, fitSignal = 0, runtimeRoutes,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<Viewer | null>(null)
@@ -505,6 +515,34 @@ export function CesiumLiveMap({
       }
     }).catch(() => setMapError('Cesium could not draw the mission layer.'))
   }, [overlay, selected, layers.routes, layers.geofence, layers.labels, viewerReady])
+
+  // Runtime routes (a hand-over or a resume from the air): a separate layer so the approved plan's routes above are never redrawn or changed by it.
+  const runtimeKey = JSON.stringify(runtimeRoutes ?? [])
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewerReady || !viewer || viewer.isDestroyed()) return
+    void import('cesium').then(Cesium => {
+      if (viewer.isDestroyed()) return
+      for (const entity of viewer.entities.values.slice()) if (entity.id.startsWith(RUNTIME_PREFIX)) viewer.entities.remove(entity)
+      if (!layers.routes) return
+      const color = Cesium.Color.fromCssColorString(RUNTIME_ROUTE_COLOR)
+      for (const route of (JSON.parse(runtimeKey) as RuntimeRoute[])) {
+        const points = route.waypoints
+        if (points.length < 2) continue
+        viewer.entities.add({
+          id: `${RUNTIME_PREFIX}${route.aircraft_id}:path`,
+          polyline: { positions: points.map(point => Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude, point.altitude_m)), width: selected === route.aircraft_id ? 5 : 3,
+            material: new Cesium.PolylineDashMaterialProperty({ color, gapColor: Cesium.Color.fromCssColorString('#07111d').withAlpha(0.6), dashLength: 8 }) },
+        })
+        const anchor = points.find(point => point.action !== 'takeoff') ?? points[0]
+        viewer.entities.add({
+          id: `${RUNTIME_PREFIX}${route.aircraft_id}:label`, position: Cesium.Cartesian3.fromDegrees(anchor.longitude, anchor.latitude, anchor.altitude_m),
+          label: { text: runtimeRouteLabel(route), font: '12px sans-serif', fillColor: color, outlineColor: Cesium.Color.fromCssColorString('#06101b'), outlineWidth: 3,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new Cesium.Cartesian2(0, -22), show: layers.labels, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        })
+      }
+    }).catch(() => setMapError('Cesium could not draw the runtime route layer.'))
+  }, [runtimeKey, selected, layers.routes, layers.labels, viewerReady])
 
   // Fit to mission: runs only when the toolbar button increments `fitSignal`.
   useEffect(() => {

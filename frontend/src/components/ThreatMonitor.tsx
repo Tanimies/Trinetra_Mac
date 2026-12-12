@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, ShieldAlert } from 'lucide-react'
-import { api, type ThreatSummary } from '../services/api'
+import { api, type RuntimeRoute, type ThreatSummary } from '../services/api'
 import { formatTime } from '../services/format'
 import { TIER_COLORS, type ActionId, type DecisionRecord, type LiveAircraft, type LiveThreat, type ModelInfo, type Tier } from './attackLabTypes'
 import { Sparkline, ThreatCard } from './ThreatCard'
@@ -38,6 +38,8 @@ type Props = {
   onRespond?: (aircraftId: string, action: 'hold' | 'return_to_launch') => void
   /** The threat level for the warning triangle in the map toolbar (it reads the same state as this section; the alert sound is not touched). */
   onThreatState?: (state: ThreatBeaconState) => void
+  /** The runtime routes (hand-over, resume from the air) of the same summary, for the map. */
+  onRuntimeRoutes?: (routes: RuntimeRoute[]) => void
 }
 
 const SOUND_KEY = 'trinetra.threatSound'
@@ -78,7 +80,7 @@ function LiveNotice({ item }: { item: LiveAircraft }) {
 }
 
 /** Mission Control threat monitor: live assessments computed by the backend from PX4 SITL telemetry, or an offline replay. It never invents values. */
-export function ThreatMonitor({ canRecord, onTierTransitions, onTiers, onRestart, deploymentId = null, selectedId = null, onSelect, fleet = [], alerts = [], acknowledgedAlerts, onAcknowledgeAlert, onReassign, onRespond: onSuggestRespond, onThreatState }: Props) {
+export function ThreatMonitor({ canRecord, onTierTransitions, onTiers, onRestart, deploymentId = null, selectedId = null, onSelect, fleet = [], alerts = [], acknowledgedAlerts, onAcknowledgeAlert, onReassign, onRespond: onSuggestRespond, onThreatState, onRuntimeRoutes }: Props) {
   const [soundOn, setSoundOn] = useState(readSound)
   const soundRef = useRef(soundOn)
   soundRef.current = soundOn
@@ -283,6 +285,10 @@ export function ThreatMonitor({ canRecord, onTierTransitions, onTiers, onRestart
   useEffect(() => {
     reportedBeacon.current?.({ level: beaconLevel, aircraftId: beaconAircraft, detail: beaconDetail, since: beaconSince.current, acknowledged: beaconAck })
   }, [beaconLevel, beaconAircraft, beaconDetail, beaconAck])
+  const reportedRoutes = useRef(onRuntimeRoutes)
+  reportedRoutes.current = onRuntimeRoutes
+  const runtimeKey = JSON.stringify(summary?.runtime_routes ?? [])
+  useEffect(() => { reportedRoutes.current?.(JSON.parse(runtimeKey) as RuntimeRoute[]) }, [runtimeKey])
   // ---- the alert sound: once when an aircraft first rises to Watch, and again only when it rises higher (Suspected, Confirmed, Critical)
   const soundMemory = useRef<SoundMemory>({})
   const [audio, setAudio] = useState(audioState)

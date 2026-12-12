@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, Home, Pause, Play, PlaneLanding, RotateCcw } from 'lucide-react'
-import { api, type AircraftSummary, type ExecutionView, type OriginalChoice, type ReassignOptions, type ResumePreview } from '../services/api'
+import { api, type AircraftSummary, type ExecutionView, type HandoverJob, type HandoverStep, type OriginalChoice, type ReassignOptions, type ResumePreview } from '../services/api'
 import { ConfirmDialog } from './ConfirmDialog'
 import { DetailDrawer } from './MissionControlPanels'
 import { ROLE_COLORS, batteryTone, landState, type AircraftRow } from './missionControlModel'
 import { toast } from './Toasts'
+import './handover.css'
 
 const NO_DATA = 'no data'
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -99,6 +100,30 @@ export function ResumeDialog({ aircraftId, deploymentId, onClose, onDone }: { ai
   </ConfirmDialog>
 }
 
+const STEP_ICON: Record<HandoverStep['status'], string> = { pending: '·', running: '…', ok: '✓', failed: '✕', skipped: '–', warning: '!' }
+const JOB_STATE: Record<HandoverJob['state'], string> = {
+  running: 'Handing over…', handed_over: 'Handed over. The original aircraft is being brought to safety; this keeps updating.',
+  completed: 'Hand-over complete.', failed: 'The hand-over ended with a problem: see the failed step.',
+}
+const clock = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '')
+
+/** The steps of one hand-over job, exactly as the server reports them (nothing is inferred here). */
+export function HandoverSteps({ job }: { job: HandoverJob }) {
+  return <div aria-live="polite">
+    <p className="mc-handover-state" role="status"><b>{JOB_STATE[job.state]}</b>{job.outcome && job.state !== 'running' ? ` ${job.outcome}` : ''}</p>
+    <ol className="mc-handover-steps" aria-label="Hand-over steps">
+      {job.steps.map(step => <li key={step.key} className={`mc-handover-step ${step.status}`} data-step={step.key} data-status={step.status}>
+        <span className="mc-handover-icon" aria-hidden="true">{STEP_ICON[step.status]}</span>
+        <span><b>{step.label}</b> · {step.status}</span>
+        <time>{clock(step.finished_at ?? step.started_at)}</time>
+        {step.detail && <p>{step.detail}</p>}
+      </li>)}
+    </ol>
+  </div>
+}
+
+export const HANDOVER_POLL_MS = 1500
+
 export function ReassignDialog({ aircraftId, deploymentId, preselect, onClose, onDone }: { aircraftId: string; deploymentId: string; preselect?: string; onClose: () => void; onDone: () => void }) {
   const [options, setOptions] = useState<ReassignOptions | null>(null)
   const [error, setError] = useState('')
@@ -106,18 +131,38 @@ export function ReassignDialog({ aircraftId, deploymentId, preselect, onClose, o
   const [original, setOriginal] = useState<OriginalChoice>('hold')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Result>(null)
+  const [job, setJob] = useState<HandoverJob | null>(null)
   useEffect(() => { let stopped = false; void api.reassignOptions(aircraftId, deploymentId).then(value => { if (!stopped) setOptions(value) }).catch(cause => { if (!stopped) setError(message(cause)) }); return () => { stopped = true } }, [aircraftId, deploymentId])
+  // Follow the job until it is finished; a read error is shown, never treated as success.
+  const jobId = job?.id ?? null
+  const finished = job?.state === 'completed' || job?.state === 'failed'
+  const announced = useRef('')
+  useEffect(() => {
+    if (!jobId || finished) return
+    let stopped = false
+    const timer = window.setInterval(() => {
+      void api.handoverJob(jobId).then(value => { if (!stopped) { setJob(value.job); setResult(null) } }).catch(cause => { if (!stopped) setResult({ kind: 'error', text: `Could not read the hand-over progress: ${message(cause)}` }) })
+    }, HANDOVER_POLL_MS)
+    return () => { stopped = true; window.clearInterval(timer) }
+  }, [jobId, finished])
+  useEffect(() => {
+    if (!job || announced.current === `${job.id}:${job.state}`) return
+    announced.current = `${job.id}:${job.state}`
+    if (job.state === 'handed_over') { toast('success', job.outcome); onDone() }
+    else if (job.state === 'completed') { toast('success', `Hand-over of ${job.aircraft_id} complete.`); onDone() }
+    else if (job.state === 'failed') { toast('error', job.error?.message ?? job.outcome); onDone() }
+  }, [job, onDone])
   const chosen = options?.candidates.find(item => item.aircraft_id === taker)
   const choice = options?.original_choices.find(item => item.value === original)
   const confirm = async () => {
     setBusy(true); setResult(null)
-    try { const done = await api.reassign(aircraftId, deploymentId, taker, original); setResult({ kind: 'ok', text: done.message }); toast('success', done.message); onDone() } catch (cause) { setResult({ kind: 'error', text: message(cause) }) } finally { setBusy(false) }
+    try { const started = await api.startHandover(aircraftId, deploymentId, taker, original); setJob(started.job) } catch (cause) { setResult({ kind: 'error', text: message(cause) }) } finally { setBusy(false) }
   }
   return <ConfirmDialog label={`Reassign ${aircraftId}'s task`} title={`Reassign ${aircraftId}'s task to another aircraft`} onCancel={onClose}>
     {error && <p className="mc-action-result error" role="alert">{error}</p>}
     {!options && !error && <p>Reading the other aircraft…</p>}
-    {options && <>
-      <p>The chosen aircraft continues this route from <b>waypoint {options.rejoin.waypoint_number} of {options.rejoin.of}</b> ({options.rejoin.why}).</p>
+    {options && !job && <>
+      <p>The chosen aircraft continues this route from <b>waypoint {options.rejoin.waypoint_number} of {options.rejoin.of}</b> ({options.rejoin.why}). Standby aircraft are listed first.</p>
       <fieldset className="mc-reassign-list"><legend>Which aircraft takes over?</legend>
         {options.candidates.length === 0 && <p>No other aircraft is part of this simulation.</p>}
         {options.candidates.map(item => <label key={item.aircraft_id} className={`mc-candidate ${item.ready ? '' : 'not-ready'}`}>
@@ -129,13 +174,14 @@ export function ReassignDialog({ aircraftId, deploymentId, preselect, onClose, o
       <label className="mc-field">What should {aircraftId} do?<select value={original} onChange={event => setOriginal(event.target.value as OriginalChoice)}>
         {options.original_choices.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
       {taker && chosen && <div className="mc-reassign-summary" role="note"><b>What will happen</b>
-        <ul><li>{taker}: {chosen.state === 'airborne' ? 'is already flying; it ends its current run and' : 'takes off and'} flies the remaining {options.rejoin.remaining_waypoints} waypoints, then lands. It becomes {options.role ?? 'the primary'}.</li>
-          <li>{aircraftId}: {choice?.meaning}{original === 'decoy' ? '' : ' Its role becomes standby.'}</li></ul>
-        <small>Every step is recorded in the audit log with your name and the time.</small></div>}
+        <ul><li>{taker}: {chosen.state === 'airborne' ? 'is already flying; it ends its current run and' : 'takes off and'} flies the remaining {options.rejoin.remaining_waypoints} waypoints, then lands. It becomes {options.role ?? 'the primary'}. Its new route is drawn on the map as a runtime route; the approved plan is not changed.</li>
+          <li>{aircraftId}: {choice?.meaning}{original === 'decoy' ? '' : ' Its role becomes standby.'}{original === 'return_to_launch' || original === 'land' ? ` If PX4 does not confirm this, ${aircraftId} (and only ${aircraftId}) is told to land where it is.` : ''}</li></ul>
+        <small>Every step is shown here and recorded in the audit log with your name and the time.</small></div>}
     </>}
+    {job && <HandoverSteps job={job}/>}
     <ResultLine result={result}/>
-    <div className="mc-exec-confirm-actions"><button type="button" className="button-primary" disabled={!taker || !chosen?.ready || busy || result?.kind === 'ok'} onClick={() => void confirm()}>{busy ? 'HANDING OVER…' : 'CONFIRM REASSIGN'}</button>
-      <button type="button" className="button-quiet" onClick={onClose}>{result?.kind === 'ok' ? 'CLOSE' : 'CANCEL'}</button></div>
+    <div className="mc-exec-confirm-actions">{!job && <button type="button" className="button-primary" disabled={!taker || !chosen?.ready || busy} onClick={() => void confirm()}>{busy ? 'CHECKING…' : 'CONFIRM REASSIGN'}</button>}
+      <button type="button" className="button-quiet" onClick={onClose}>{job ? 'CLOSE' : 'CANCEL'}</button></div>
   </ConfirmDialog>
 }
 
