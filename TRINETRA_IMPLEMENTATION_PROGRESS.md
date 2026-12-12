@@ -1593,3 +1593,33 @@ The Land fallback and the stale-telemetry extension did not trigger live, becaus
 1. The user reviews `git diff`.
 2. Copy model d9d7d3e7b267 into `backend/research_artifacts` on the Mac (or run on Windows) and repeat the 2-aircraft run with detection enabled.
 3. Check the Replay tab in a browser.
+
+## Detector evaluation: baselines and speed robustness (2026-12-12, Mac copy, branch `feature-detector-eval`)
+
+**Synthetic only; nothing here is real flight evidence.** The live monitor and `research_artifacts/model.joblib`, `metrics.json` and `model_card.md` are unchanged; `threat_data.py` and `threat_models.py` are unchanged.
+
+- **Implemented:** `backend/app/research/detector_eval.py` (new) and `backend/tests/test_detector_eval.py` (new, 7 tests).
+  - A kinematic simulator: starts from rest, |a| ≤ 6 m/s², routes scaled so they are never flown out-and-back.
+  - Train/validation extensions at 3-60 m/s (FAST) and 3-17 m/s (SLOW, a paired control), both with a slow-drift cell.
+  - A held-out set (own seeds; 5/10/17/30/45/60 m/s, plus 90 m/s as an extrapolation row).
+  - M0 = reproduction of the current detector (`ff2abbf3593d`; not the Windows model `d9d7d3e7b267`); M0+ = control (`e9482751075f`); M1 = multi-speed retrain (`798866d8638d`).
+  - Simple rules (residual threshold, moving-window z-score, CUSUM), each tuned on the same validation split as the model it is compared with.
+- **Results:**
+  - `backend/docs/DETECTOR_EVAL.md` (write-up);
+  - `backend/docs/detector_eval_results.json`, `.csv` and `_tables.md` (generated).
+- **Main findings:**
+  - At 3-17 m/s M0 beats the rules: standard test 0.79 detected with 0 false alarms/h, against 0.70 at 0.53/h for the best rule. At 17 m/s on the held-out set the residual rule ties it.
+  - M0's false alarms explode above its training speeds (10.8/h at 30 m/s, 129/h at 60 m/s).
+  - M1 keeps 0-0.3 false alarms/h up to 60 m/s, with 69-79% detected. More data at the old speeds (M0+) does not fix this.
+  - M1 is slightly (not significantly) worse at low speed.
+  - Drift and consistent drift stay weak for every detector.
+  - At 90 m/s M1 has 1.97 false alarms/h, so it is not shown to generalise above 60 m/s.
+- **Commands** (from `backend`):
+  - `../.venv/bin/python -m app.research.detector_eval` takes 195 s wall time on the M5. Two runs gave identical model ids.
+  - Data and models go to `research_artifacts/detector_eval/` (git-ignored, about 1.5 GB).
+  - The rerun command against the Windows model and `dataset_v3` is in `DETECTOR_EVAL.md` section 7.
+- **Not tested:**
+  - the rerun against `d9d7d3e7b267` / `dataset_v3` (files not on the Mac);
+  - live SITL flights above 16 m/s;
+  - deploying M1 to the live monitor (not done; it would need a live check first).
+- **Tests after this milestone:** backend `../.venv/bin/python -m pytest -q tests` gives **833 passed, 1 skipped** (baseline 807 + 1; 826 + 1 after the hand-over/replay work, plus the 7 new detector tests). The frontend was not changed by this milestone.
